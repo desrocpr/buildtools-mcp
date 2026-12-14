@@ -20,9 +20,33 @@
 
 import { startStdioTransport } from "./transports/stdio.js";
 import { startHttpTransport } from "./transports/http.js";
+import { closeSharedMossDb } from "./db/MossDb.js";
+import { closeReplicaPool } from "./client/MysqlReadReplica.js";
+
+/**
+ * End the MySQL pools on SIGTERM/SIGINT so a restart hands its replica
+ * connections back immediately instead of leaving them for the server's
+ * wait_timeout to reap. Capped so a wedged pool can't block shutdown.
+ */
+function installShutdown(): void {
+  let shuttingDown = false;
+  const shutdown = (signal: string) => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    process.stderr.write(`[shutdown] ${signal}: closing MySQL pools\n`);
+    const timer = setTimeout(() => process.exit(0), 5_000);
+    timer.unref();
+    Promise.allSettled([closeSharedMossDb(), closeReplicaPool()]).finally(() =>
+      process.exit(0),
+    );
+  };
+  process.once("SIGTERM", () => shutdown("SIGTERM"));
+  process.once("SIGINT", () => shutdown("SIGINT"));
+}
 
 async function main(): Promise<void> {
   const transport = process.env.MCP_TRANSPORT ?? "stdio";
+  installShutdown();
 
   if (transport === "http") {
     const portRaw = process.env.HTTP_PORT;

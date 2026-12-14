@@ -15,8 +15,10 @@
  * so the surface can't drift into DML.
  *
  * Lifecycle: lazy singleton pool. Created on first call from any
- * tool dispatcher; reused across requests. Pool is small (5
- * connections) because BuildTools tool calls fan out shallow.
+ * tool dispatcher; reused across requests. Pool is small (2
+ * connections) because it serves one narrow query on the HTTP fallback
+ * path, and the replica's max_connections is shared with MossDb's pool and
+ * every other BuildTools reader. Ended on shutdown via closeReplicaPool().
  */
 
 import mysql from "mysql2/promise";
@@ -44,8 +46,14 @@ function loadPool(): mysql.Pool | null {
       user: env.MYSQL_USER,
       password: env.MYSQL_PASSWORD,
       database: env.MYSQL_DATABASE,
-      connectionLimit: 5,
+      connectionLimit: 2,
       waitForConnections: true,
+      // Bounded queue (0 = unbounded) and reap idle sockets instead of
+      // holding them forever (mysql2's default maxIdle = connectionLimit).
+      queueLimit: 50,
+      maxIdle: 1,
+      idleTimeout: 60_000,
+      enableKeepAlive: true,
       // We never write — but assert anyway.
       multipleStatements: false,
       // 10 second cap on slow queries; tool calls timeout faster than that.
@@ -147,4 +155,12 @@ export async function pingReplica(): Promise<boolean> {
     );
     return false;
   }
+}
+
+/** End the replica pool (shutdown path). Idempotent. */
+export async function closeReplicaPool(): Promise<void> {
+  const p = pool;
+  pool = null;
+  loadAttempted = false;
+  if (p) await p.end();
 }

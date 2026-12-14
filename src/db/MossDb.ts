@@ -248,9 +248,21 @@ export class MossDb {
       password: cfg.password,
       database: cfg.database,
       ssl: cfg.ssl ?? { rejectUnauthorized: false },
+      // Hard ceiling for the WHOLE process: this pool is a singleton (see
+      // getSharedMossDb). The replica's max_connections is shared with
+      // every other BuildTools reader (Power BI, the dashboard), so keep it
+      // small.
       connectionLimit: cfg.connectionLimit ?? 8,
       waitForConnections: true,
-      queueLimit: 0,
+      // 0 would mean UNBOUNDED: a stalled replica would let callers pile up
+      // without limit. Past this, getConnection rejects fast and the tool
+      // renders an error instead of hanging.
+      queueLimit: 100,
+      // mysql2's default maxIdle equals connectionLimit, i.e. idle sockets
+      // are never reaped. Keep two warm and close the rest after 60s idle.
+      maxIdle: 2,
+      idleTimeout: 60_000,
+      enableKeepAlive: true,
     });
 
     // Raise GROUP_CONCAT's output cap on every connection.
@@ -271,8 +283,12 @@ export class MossDb {
   }
 
   async close(): Promise<void> {
+    if (this.closed) return;
+    this.closed = true;
     await this.pool.end();
   }
+
+  private closed = false;
 
   // -------------------------------------------------------------------------
   // Projects
@@ -1680,6 +1696,29 @@ export function buildMossDbFromEnv(env: NodeJS.ProcessEnv = process.env): MossDb
     database: env.MYSQL_DATABASE,
     ssl: { rejectUnauthorized: false },
   });
+}
+
+// ---------------------------------------------------------------------------
+// Process-wide singleton. Transports MUST take the pool from here, never call
+// buildMossDbFromEnv() themselves: the HTTP transport once built a pool per
+// SSE session and never ended it, which is how one process came to hold ~140
+// connections on the replica and lock every other reader out with
+// "Too many connections".
+// ---------------------------------------------------------------------------
+
+let shared: MossDb | null | undefined;
+
+/** The one MossDb for this process (null when MYSQL_* is not configured). */
+export function getSharedMossDb(env: NodeJS.ProcessEnv = process.env): MossDb | null {
+  if (shared === undefined) shared = buildMossDbFromEnv(env);
+  return shared;
+}
+
+/** End the shared pool (shutdown path). Idempotent. */
+export async function closeSharedMossDb(): Promise<void> {
+  const db = shared;
+  shared = undefined;
+  if (db) await db.close();
 }
 
 export const __test__ = { fsStatusLabel, mmddyyyy, searchClause, rejectUnsupportedSearch, statusClause };

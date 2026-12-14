@@ -1,5 +1,19 @@
 # State
 
+## 2026-12-15 — MySQL connection leak fixed (not yet deployed)
+
+The HTTP transport built a NEW `mysql2` pool on every SSE connect and never
+ended it, and mysql2's default `maxIdle` (= `connectionLimit`) meant idle
+sockets were never reaped. Production climbed to ~142 connections on the
+BuildTools replica and locked other readers out with "Too many connections".
+
+Fixed by one process-wide pool (`getSharedMossDb()` / `closeSharedMossDb()`),
+bounded `queueLimit` / `maxIdle` / `idleTimeout` on both pools, the replica
+pool cut to 2, and both pools ended on SIGTERM/SIGINT. Process ceiling on
+:3306 is 10. Guarded by `src/transports/__tests__/mysql-pool-lifecycle.test.ts`.
+Production (`/opt/buildtools-mcp`) still runs `d306b98` until the deploy in
+the PR is carried out.
+
 ## 🟢 2026-07-14 — Auth hardening (MOS-631) + testing & CI initiative
 
 ### OAuth cutover complete (MOS-328 Phase 9)
@@ -110,8 +124,9 @@ path. The MCP is live in production at
 - Env-gated factory `buildMossDbFromEnv` returns null when
   `MYSQL_HOST/USER/PASSWORD/DATABASE` aren't set — local dev and tests
   fall back to HTTP transparently
-- Both transports attach the shared pool to each `BuildToolsAPI`
-  instance as `api.db` at startup
+- Both transports take the ONE process-wide pool from `getSharedMossDb()`
+  (never `buildMossDbFromEnv()` directly) and attach it to each
+  `BuildToolsAPI` instance as `api.db`
 - Opt-in tools use `(api.db ?? api).getX(...)` — DB preferred, HTTP
   fallback on connection failure
 - Writes never touch the DB; they go through authenticated HTTPS with
