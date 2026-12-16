@@ -391,9 +391,9 @@ summary.
 | Name | Type | Required | Notes |
 |---|---|---|---|
 | `project_id` | number | yes | BuildTools project ID. |
-| `status` | `"Draft"` \| `"Pending"` \| `"Partial"` \| `"Sent"` \| `"Paid"` \| `"All"` | no | Filter by statement status. Default `All`. |
+| `status` | `"Draft"` \| `"To Pay"` \| `"Partly Paid"` \| `"Paid"` \| `"Unknown"` \| `"All"` | no | Filter by the status label BuildTools shows (`To Pay` = sent, unpaid). Default `All`. |
 
-**Sample prompt**: "Use list_financial_statements for project 100002, status Sent."
+**Sample prompt**: "Use list_financial_statements for project 100002, status To Pay."
 
 **Sample output**:
 
@@ -858,7 +858,7 @@ env vars).
 |---|---|---|---|
 | `username` | string | yes | Per-user BuildTools username / email. |
 | `password` | string | yes | Per-user BuildTools password. Never logged. |
-| `tenant` | string | no | BuildTools tenant subdomain (e.g. `"moss"`). Falls back to the server's `BUILDTOOLS_TENANT` env var when omitted. |
+| `tenant` | string | no | Only `"moss"` is accepted (single-company connector); omit to use Moss. Any other value is refused. |
 
 **Sample prompt** (from a hosted MCP client): the client sends the JSON
 payload below before any other tool call.

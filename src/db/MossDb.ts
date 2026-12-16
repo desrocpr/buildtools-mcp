@@ -32,6 +32,8 @@
 import mysql from "mysql2/promise";
 import type { Pool, RowDataPacket } from "mysql2/promise";
 
+import { UnsupportedQueryError } from "../operations/errors.js";
+
 export interface MossDbConfig {
   host: string;
   port?: number;
@@ -188,7 +190,7 @@ export function rejectUnsupportedSearch(
   method: string,
 ): void {
   if (String(opts["search[value]"] ?? "").trim() !== "") {
-    throw new Error(
+    throw new UnsupportedQueryError(
       `MossDb.${method} cannot honour search[value] — no searchable columns are ` +
         "mapped for this grid. Returning unfiltered rows would silently present " +
         "them as matches; add the columns to this method instead.",
@@ -239,7 +241,7 @@ export function statusClause(
   const codes = parts.map(Number).filter((n) => Number.isFinite(n));
 
   if (codes.length !== parts.length) {
-    throw new Error(
+    throw new UnsupportedQueryError(
       `MossDb: status filter "${text}" is not a valid code or pipe-joined code list. ` +
         "Dropping it would silently return unfiltered rows and present them as " +
         "filtered — the bug this filter exists to prevent.",
@@ -277,9 +279,21 @@ export class MossDb {
       password: cfg.password,
       database: cfg.database,
       ssl: cfg.ssl ?? { rejectUnauthorized: false },
+      // Hard ceiling for the WHOLE process: this pool is a singleton (see
+      // getSharedMossDb). The replica's max_connections is shared with
+      // every other BuildTools reader (Power BI, the dashboard), so keep it
+      // small.
       connectionLimit: cfg.connectionLimit ?? 8,
       waitForConnections: true,
-      queueLimit: 0,
+      // 0 would mean UNBOUNDED: a stalled replica would let callers pile up
+      // without limit. Past this, getConnection rejects fast and the tool
+      // renders an error instead of hanging.
+      queueLimit: 100,
+      // mysql2's default maxIdle equals connectionLimit, i.e. idle sockets
+      // are never reaped. Keep two warm and close the rest after 60s idle.
+      maxIdle: 2,
+      idleTimeout: 60_000,
+      enableKeepAlive: true,
     });
 
     // Raise GROUP_CONCAT's output cap on every connection.
@@ -300,8 +314,12 @@ export class MossDb {
   }
 
   async close(): Promise<void> {
+    if (this.closed) return;
+    this.closed = true;
     await this.pool.end();
   }
+
+  private closed = false;
 
   // -------------------------------------------------------------------------
   // Projects
@@ -804,13 +822,29 @@ export class MossDb {
     // Numeric codes are still accepted so any direct caller keeps working.
     const typeFilter =
       opts["columns[3][search][value]"] ?? opts["columns[1][search][value]"];
-    if (typeFilter !== undefined) {
-      const raw = String(typeFilter);
-      const code = COMPANY_TYPE_CODES[raw.toLowerCase()] ?? Number(raw);
-      if (Number.isFinite(code)) {
-        where.push("c.type = ?");
-        params.push(code);
-      }
+    if (typeFilter !== undefined && String(typeFilter).trim() !== "") {
+      // The regex form joins several names with "|" (see applyColumnFilter in
+      // the adapter). An unknown name FAILS LOUD: dropping the filter would
+      // return every company under a header that claims a role filter.
+      const raw = String(typeFilter).trim();
+      const codes = raw.split("|").map((part) => {
+        const name = part.trim();
+        const code = COMPANY_TYPE_CODES[name.toLowerCase()] ?? Number(name);
+        if (name === "" || !Number.isFinite(code)) {
+          throw new UnsupportedQueryError(
+            `MossDb.getCompanies: unknown company type "${name}" in "${raw}" ` +
+              "(expected Customer, Subcontractor or Vendor). Ignoring it would " +
+              "silently return companies of every type.",
+          );
+        }
+        return code;
+      });
+      where.push(
+        codes.length === 1
+          ? "c.type = ?"
+          : `c.type IN (${codes.map(() => "?").join(", ")})`,
+      );
+      params.push(...codes);
     }
 
     // Status lives in column 0 on this grid. `query.ts` records that index as
@@ -1662,15 +1696,18 @@ export class MossDb {
     const where: string[] = [];
     const params: unknown[] = [];
     if (projectId !== undefined && projectId !== null) {
-      where.push("project_id = ?");
+      where.push("wd.project_id = ?");
       params.push(Number(projectId));
     }
     const whereSql = where.length > 0 ? `WHERE ${where.join(" AND ")}` : "";
     const [rows] = await this.pool.query<RowDataPacket[]>(
-      `SELECT id, project_id, is_working_day, type, start_date, end_date, description, notes
-         FROM work_days
+      `SELECT wd.id, wd.project_id, wd.is_working_day, wd.type, wd.start_date, wd.end_date,
+              wd.description, wd.notes,
+              p.name AS project_name
+         FROM work_days wd
+         JOIN projects p ON p.id = wd.project_id
          ${whereSql}
-         ORDER BY start_date DESC
+         ORDER BY wd.start_date DESC
          LIMIT ?`,
       [...params, length],
     );
@@ -1678,6 +1715,7 @@ export class MossDb {
       DT_RowId: `row_${r.id}`,
       id: r.id,
       project_id: r.project_id,
+      project_name: r.project_name,
       is_working_day: r.is_working_day,
       type: r.type,
       start_date: r.start_date ? mmddyyyy(r.start_date) : "",
@@ -1705,6 +1743,29 @@ export function buildMossDbFromEnv(env: NodeJS.ProcessEnv = process.env): MossDb
     database: env.MYSQL_DATABASE,
     ssl: { rejectUnauthorized: false },
   });
+}
+
+// ---------------------------------------------------------------------------
+// Process-wide singleton. Transports MUST take the pool from here, never call
+// buildMossDbFromEnv() themselves: the HTTP transport once built a pool per
+// SSE session and never ended it, which is how one process came to hold ~140
+// connections on the replica and lock every other reader out with
+// "Too many connections".
+// ---------------------------------------------------------------------------
+
+let shared: MossDb | null | undefined;
+
+/** The one MossDb for this process (null when MYSQL_* is not configured). */
+export function getSharedMossDb(env: NodeJS.ProcessEnv = process.env): MossDb | null {
+  if (shared === undefined) shared = buildMossDbFromEnv(env);
+  return shared;
+}
+
+/** End the shared pool (shutdown path). Idempotent. */
+export async function closeSharedMossDb(): Promise<void> {
+  const db = shared;
+  shared = undefined;
+  if (db) await db.close();
 }
 
 export const __test__ = { fsStatusLabel, selectionStatusLabel, mmddyyyy, searchClause, rejectUnsupportedSearch, statusClause };

@@ -20,6 +20,9 @@
 
 import * as oidc from "openid-client";
 
+/** The only email domain this connector admits. */
+export const MOSS_EMAIL_DOMAIN = "mossbuildinganddesign.com";
+
 export interface AzureConfig {
   tenantId: string;
   clientId: string;
@@ -32,7 +35,13 @@ export function loadAzureConfig(env: NodeJS.ProcessEnv = process.env): AzureConf
   const tenantId = env.AZURE_AD_TENANT_ID;
   const clientId = env.AZURE_AD_SSO_CLIENT_ID;
   const clientSecret = env.AZURE_AD_SSO_CLIENT_SECRET;
-  const allowedDomain = env.MCP_ALLOWED_EMAIL_DOMAIN ?? "mossbuildinganddesign.com";
+  const allowedDomain = (env.MCP_ALLOWED_EMAIL_DOMAIN ?? MOSS_EMAIL_DOMAIN).trim().toLowerCase();
+  // Single-company by design: the domain is not configurable to anything else.
+  if (allowedDomain !== MOSS_EMAIL_DOMAIN) {
+    throw new Error(
+      `MCP_ALLOWED_EMAIL_DOMAIN must be ${MOSS_EMAIL_DOMAIN}: this connector admits Moss accounts only.`,
+    );
+  }
   if (!tenantId) throw new Error("AZURE_AD_TENANT_ID env var is required");
   if (!clientId) throw new Error("AZURE_AD_SSO_CLIENT_ID env var is required");
   if (!clientSecret) throw new Error("AZURE_AD_SSO_CLIENT_SECRET env var is required");
@@ -204,4 +213,24 @@ export function assertAllowedDomain(
       `Email domain not allowed. This MCP is restricted to @${allowedDomain}.`,
     );
   }
+}
+
+/**
+ * The single sign-in gate. Admits an identity only if it came from Moss's
+ * Microsoft directory (`tid` claim equal to the configured tenant — absent or
+ * different is refused) AND carries a Moss email. Both checks are required;
+ * neither is a fallback for the other.
+ */
+export function assertMossIdentity(
+  identity: AzureIdentity,
+  cfg: Pick<AzureConfig, "tenantId" | "allowedDomain">,
+): void {
+  const tid = identity.claims.tid;
+  if (typeof tid !== "string" || tid.toLowerCase() !== cfg.tenantId.toLowerCase()) {
+    throw new Error("Sign-in refused: account is not from the Moss Microsoft directory.");
+  }
+  if (cfg.allowedDomain.toLowerCase() !== MOSS_EMAIL_DOMAIN) {
+    throw new Error("Sign-in refused: server is not configured for the Moss domain.");
+  }
+  assertAllowedDomain(identity.email, MOSS_EMAIL_DOMAIN);
 }

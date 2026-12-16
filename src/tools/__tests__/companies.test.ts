@@ -103,6 +103,46 @@ describe("search_companies handler", () => {
   });
 });
 
+describe("search_companies — description and ids match what the DB path does", () => {
+  it("promises only the fields the DB search covers (name, email, address)", () => {
+    const text = `${searchCompaniesTool.description} ${JSON.stringify(searchCompaniesTool.inputSchema)}`;
+    expect(text).toMatch(/name, email or address/);
+    // MossDb.getCompanies searches c.name / c.email / c.address and nothing else,
+    // so contact and budget-relation matching must not be advertised as hits.
+    expect(text).toMatch(/NOT search/);
+    expect(text).not.toMatch(/name, contact, email/);
+  });
+
+  async function idsFor(rows: Array<Record<string, unknown>>): Promise<string> {
+    const api = fakeApi({
+      getCompanies: vi.fn().mockResolvedValue({ data: rows, recordsFiltered: rows.length }),
+    } as Partial<OperationsManagementApi>);
+    const out = await searchCompaniesTool.handler({ query: "acme" }, api);
+    return (out.content[0] as { text: string }).text;
+  }
+
+  it("renders the normalised `id` (adapter output has no DT_RowId)", async () => {
+    const text = await idsFor([{ id: 977, name: "Acme", type_name: "Vendor" }]);
+    expect(text).toContain("| 977 | Acme |");
+    expect(text).not.toContain("| ? |");
+  });
+
+  it("prefers `id` over a DT_RowId marker when both are present", async () => {
+    const text = await idsFor([{ id: 12, DT_RowId: "row_99", name: "Acme" }]);
+    expect(text).toContain("| 12 | Acme |");
+  });
+
+  it("falls back to the DT_RowId marker for a raw HTTP row", async () => {
+    const text = await idsFor([{ DT_RowId: "row_977", name: "Acme" }]);
+    expect(text).toContain("| 977 | Acme |");
+  });
+
+  it("renders ? only when the row has no id at all", async () => {
+    const text = await idsFor([{ name: "Acme" }]);
+    expect(text).toContain("| ? | Acme |");
+  });
+});
+
 describe("get_company handler", () => {
   it("renders the company body and best-effort PO history", async () => {
     const getCompany = vi.fn().mockResolvedValue({

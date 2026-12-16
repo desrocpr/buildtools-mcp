@@ -183,7 +183,7 @@ transport by setting `MCP_TRANSPORT=http`.
 | `MCP_TRANSPORT` | yes (set to `http`) | `stdio` | Selects the transport. Any value other than `http` or `stdio` exits with an error. |
 | `HTTP_PORT` | no | `3030` | TCP port the express server binds. |
 | `HTTP_BEARER_TOKEN` | **yes** | — | The process exits non-zero at startup if `MCP_TRANSPORT=http` and this is missing. Required on every HTTP request as `Authorization: Bearer <token>`. |
-| `BUILDTOOLS_TENANT` | no | — | Optional fallback tenant when a session omits `tenant` in `set_session_credentials`. |
+| `BUILDTOOLS_TENANT` | no | — | Must be `moss` if set (single-company connector; any other value is refused). Sessions that omit `tenant` use Moss. |
 | `BUILDTOOLS_USERNAME` / `BUILDTOOLS_PASSWORD` | **no** | — | Ignored by the HTTP transport. Credentials come from each session's handshake. |
 
 ### 6.2 Run it

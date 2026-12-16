@@ -25,8 +25,9 @@ import express, { type Request, type Response, type Router } from "express";
 import type { Configuration } from "openid-client";
 
 import { BuildToolsAPI } from "../client/BuildToolsAPI.js";
+import { resolveCompany } from "../client/company.js";
 import {
-  assertAllowedDomain,
+  assertMossIdentity,
   buildAuthorizationUrl,
   exchangeCode,
   type AzureConfig,
@@ -225,7 +226,7 @@ export function mountEnrollRoutes(router: Router, deps: EnrollDeps): void {
         codeVerifier: state.codeVerifier,
         expectedNonce: state.nonce,
       });
-      assertAllowedDomain(identity.email, deps.azure.allowedDomain);
+      assertMossIdentity(identity, deps.azure);
       const user = await upsertHumanUser(deps.db, {
         azureSub: identity.sub,
         email: identity.email,
@@ -277,7 +278,7 @@ export function mountEnrollRoutes(router: Router, deps: EnrollDeps): void {
     // refuse to store anything — bad credentials should fail loud, not
     // silently sit in the table waiting for the first tool call to 401.
     const api = new BuildToolsAPI({
-      tenant: process.env.BUILDTOOLS_TENANT ?? "moss",
+      tenant: resolveCompany(undefined),
       baseUrl: process.env.BUILDTOOLS_BASE_URL,
     });
     try {

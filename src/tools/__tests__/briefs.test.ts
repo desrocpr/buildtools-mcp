@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { OperationsManagementApi } from "../../operations/types.js";
 import type { ToolContext } from "../projects.js";
+import { UnsupportedQueryError } from "../../operations/errors.js";
 import { briefTools, projectStatusBriefTool } from "../briefs.js";
 
 interface FakeApiOverrides {
@@ -1010,5 +1011,122 @@ describe("project_status_brief — PR #76 unbilled gap = contract value − sum(
     const text = textOf(result);
     expect(text).toContain("Fully allocated ✓");
     expect(text).not.toContain("unbilled** =");  // no gap headline
+  });
+});
+
+describe("project_status_brief — project scoping and refused queries", () => {
+  const projectRow = { id: 100002, name: "Jones Addition", status_id: 6 };
+  const empty = () => vi.fn().mockResolvedValue({ data: [] });
+
+  it("RFIs, tasks, POs and COs are read by project id, never by a name search", async () => {
+    const getRFIs = empty();
+    const getTasks = empty();
+    const getPurchaseOrders = empty();
+    const getChangeOrders = empty();
+    const api = fakeApi({
+      getProject: vi.fn().mockResolvedValue(projectRow) as any,
+      getRFIs: getRFIs as any,
+      getTasks: getTasks as any,
+      getPurchaseOrders: getPurchaseOrders as any,
+      getChangeOrders: getChangeOrders as any,
+    });
+    await projectStatusBriefTool.handler(
+      { project_ids: [100002], include: ["rfis", "tasks", "purchase_orders", "change_orders"] },
+      api,
+    );
+    for (const fn of [getRFIs, getTasks, getPurchaseOrders, getChangeOrders]) {
+      expect(fn).toHaveBeenCalledTimes(1);
+      const query = fn.mock.calls[0][0];
+      expect(query.projectId).toBe(100002);
+      expect(query).not.toHaveProperty("search");
+    }
+  });
+
+  it("drops a row whose project_id is another project (the DB path has no `project` field)", async () => {
+    const getTasks = vi.fn().mockResolvedValue({
+      data: [
+        { id: 1, project_id: 100002, project_name: "Jones Addition", name: "Mine", status: 1, priority: 1 },
+        { id: 2, project_id: 999, project_name: "Jones Addition", name: "Theirs", status: 1, priority: 1 },
+      ],
+    });
+    const api = fakeApi({
+      getProject: vi.fn().mockResolvedValue(projectRow) as any,
+      getTasks: getTasks as any,
+    });
+    const text = textOf(
+      await projectStatusBriefTool.handler({ project_ids: [100002], include: ["tasks"] }, api),
+    );
+    expect(text).toContain("Open tasks**: 1");
+    expect(text).toContain("Mine");
+    expect(text).not.toContain("Theirs");
+  });
+
+  it("drops a row whose project_name is another project when it carries no id", async () => {
+    const getPurchaseOrders = vi.fn().mockResolvedValue({
+      data: [
+        { name: "Mine", project_name: "Jones Addition", status: "Sent", total: "$ 10.00" },
+        { name: "Theirs", project_name: "Smith Kitchen", status: "Sent", total: "$ 10.00" },
+      ],
+    });
+    const api = fakeApi({
+      getProject: vi.fn().mockResolvedValue(projectRow) as any,
+      getPurchaseOrders: getPurchaseOrders as any,
+    });
+    const text = textOf(
+      await projectStatusBriefTool.handler({ project_ids: [100002], include: ["purchase_orders"] }, api),
+    );
+    expect(text).toContain("Open POs**: 1");
+    expect(text).not.toContain("Theirs");
+  });
+
+  it("a refused query is surfaced as an error, not swallowed into 'unavailable'", async () => {
+    const refusal = new UnsupportedQueryError("MossDb.getChangeOrders cannot honour search[value]");
+    const api = fakeApi({
+      getProject: vi.fn().mockResolvedValue(projectRow) as any,
+      getChangeOrders: vi.fn().mockRejectedValue(refusal) as any,
+    });
+    const result = await projectStatusBriefTool.handler(
+      { project_ids: [100002], include: ["change_orders"] },
+      api,
+    );
+    expect(result.isError).toBe(true);
+    const text = textOf(result);
+    expect(text).toContain("cannot honour search");
+    expect(text).not.toContain("Change orders unavailable");
+  });
+
+  it("an ordinary outage still degrades only that section, and is logged", async () => {
+    const write = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    try {
+      const api = fakeApi({
+        getProject: vi.fn().mockResolvedValue(projectRow) as any,
+        getChangeOrders: vi.fn().mockRejectedValue(new Error("BT 503")) as any,
+      });
+      const result = await projectStatusBriefTool.handler(
+        { project_ids: [100002], include: ["change_orders"] },
+        api,
+      );
+      expect(result.isError).toBeFalsy();
+      expect(textOf(result)).toContain("Change orders unavailable");
+      expect(write.mock.calls.some((c) => String(c[0]).includes("BT 503"))).toBe(true);
+    } finally {
+      write.mockRestore();
+    }
+  });
+
+  it("billing counts 'To Pay' (the DB label for sent-unpaid) as billed", async () => {
+    const api = fakeApi({
+      getProject: vi.fn().mockResolvedValue({ ...projectRow, budget_revised: "$ 100,000.00" }) as any,
+      getFinancialStatements: vi.fn().mockResolvedValue({
+        statusCount: {},
+        statements: [
+          { id: "1", name: "Draw 1", status: "To Pay", amount: 30000, paid: 0, balance: 30000, date: "02/15/2026" },
+        ],
+      }) as any,
+    });
+    const text = textOf(
+      await projectStatusBriefTool.handler({ project_ids: [100002], include: ["billing"] }, api),
+    );
+    expect(text).toMatch(/30,000/);
   });
 });

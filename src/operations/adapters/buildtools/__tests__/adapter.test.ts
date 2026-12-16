@@ -240,6 +240,7 @@ describe("delegation wiring", () => {
   const READS = [
     ["getProjects", []],
     ["getCompanies", []],
+    ["getChangeOrders", []],
     ["getPurchaseOrders", []],
     ["getTasks", []],
     ["getRFIs", []],
@@ -504,5 +505,78 @@ describe("status compensation — pagination and scan bounds", () => {
     };
 
     expect(res.countsArePartial).toBe(false);
+  });
+});
+
+describe("each list method is wired to ITS OWN grid", () => {
+  // The delegation block above proves a method reaches the same-named back-end
+  // method. It cannot see which GRID the adapter translated the query for: a
+  // slip like `getCompanies` passing "projects" to `listRead` kept every test
+  // green, and would send a company status filter to the projects column (1)
+  // instead of the companies column (0). The grid is observable in the wire
+  // params, so assert those.
+  function recording() {
+    const seen: Record<string, Record<string, unknown>> = {};
+    const backend: Record<string, unknown> = {};
+    for (const name of [
+      "getProjects", "getCompanies", "getChangeOrders", "getPurchaseOrders",
+      "getTasks", "getRFIs", "getServices", "getUsers", "getCertificates",
+      "getDailyLogs", "getWeeklyReports", "getWorkDays",
+    ]) {
+      backend[name] = async (p: Record<string, unknown>) => {
+        seen[name] = p;
+        return { data: [] };
+      };
+    }
+    // `db` is the reader, and its being set also stops client-side status
+    // compensation from rewriting the params.
+    const api = { ...backend, db: backend } as unknown as BuildToolsAPI;
+    return { seen, adapter: new BuildToolsOperationsAdapter(api) };
+  }
+
+  it.each([
+    ["getProjects", 1],
+    ["getTasks", 1],
+    ["getCompanies", 0],
+    ["getChangeOrders", 0],
+  ] as const)("%s sends its status filter to column %i", async (method, column) => {
+    const { seen, adapter } = recording();
+    await (adapter[method] as (q: unknown) => Promise<unknown>)({ status: "6" });
+    const params = seen[method];
+    expect(params[`columns[${column}][search][value]`]).toBe("6");
+    for (const other of [0, 1, 2, 3]) {
+      if (other !== column) expect(params).not.toHaveProperty(`columns[${other}][search][value]`);
+    }
+  });
+
+  it.each([
+    ["getPurchaseOrders", "purchaseOrders"],
+    ["getRFIs", "rfis"],
+    ["getServices", "services"],
+    ["getUsers", "users"],
+    ["getCertificates", "certificates"],
+    ["getDailyLogs", "dailyLogs"],
+    ["getWeeklyReports", "weeklyReports"],
+    ["getWorkDays", "workDays"],
+  ] as const)("%s translates for the '%s' grid", async (method, grid) => {
+    const { adapter } = recording();
+    // Grids with no verified status column fail loudly and NAME the grid, which
+    // is how a wrong grid argument is caught.
+    await expect(
+      (adapter[method] as (q: unknown) => Promise<unknown>)({ status: "1" }),
+    ).rejects.toThrow(new RegExp(`'${grid}' grid`));
+  });
+
+  it("getCompanies sends the company type to column 3, apart from status", async () => {
+    const { seen, adapter } = recording();
+    await adapter.getCompanies({ companyType: "Vendor", status: "1" });
+    expect(seen.getCompanies["columns[3][search][value]"]).toBe("Vendor");
+    expect(seen.getCompanies["columns[0][search][value]"]).toBe("1");
+  });
+
+  it("every list method forwards search, limit and the project scope", async () => {
+    const { seen, adapter } = recording();
+    await adapter.getPurchaseOrders({ search: "s", limit: 7, projectId: 5 });
+    expect(seen.getPurchaseOrders).toMatchObject({ "search[value]": "s", length: 7, "PR[]": 5 });
   });
 });

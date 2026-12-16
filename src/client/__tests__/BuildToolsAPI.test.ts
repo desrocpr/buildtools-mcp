@@ -2084,7 +2084,7 @@ describe("deleteBudgetItem() — CSRF + success check", () => {
   });
 });
 
-describe("BuildToolsAPI.transitionPurchaseOrderStatus — CSRF cache (PR #62)", () => {
+describe("BuildToolsAPI.bulkTransitionPurchaseOrderStatusesRaw — CSRF cache (PR #62)", () => {
   // Helper: build a fake fetch that records every call and serves either
   // PO form HTML (with embedded _token) or workflow-endpoint JSON.
   function buildFetchHarness(opts: {
@@ -2135,11 +2135,11 @@ describe("BuildToolsAPI.transitionPurchaseOrderStatus — CSRF cache (PR #62)", 
     const api = new BuildToolsAPI({ fetch: harness.fetchImpl } as any);
     (api as unknown as { authenticated: boolean }).authenticated = true;
 
-    const r1 = await api.transitionPurchaseOrderStatusRaw({ purchaseOrderId: 39752, status: 1 });
+    const r1 = await api.bulkTransitionPurchaseOrderStatusesRaw({ purchaseOrderIds: [39752], status: 1 });
     expect(r1.dispatched && r1.json).toMatchObject({ r: 1, s: 1, f: 0 });
     expect(harness.getFormFetches()).toBe(1);
 
-    const r2 = await api.transitionPurchaseOrderStatusRaw({ purchaseOrderId: 39752, status: 2 });
+    const r2 = await api.bulkTransitionPurchaseOrderStatusesRaw({ purchaseOrderIds: [39752], status: 2 });
     expect(r2.dispatched && r2.json).toMatchObject({ r: 1 });
     // Cache hit: no additional form fetch.
     expect(harness.getFormFetches()).toBe(1);
@@ -2162,7 +2162,7 @@ describe("BuildToolsAPI.transitionPurchaseOrderStatus — CSRF cache (PR #62)", 
     // Pre-seed the cache so we start with a stale token in cache.
     (api as unknown as { tokens: { form: string } }).tokens.form = "stale-token";
 
-    const r = await api.transitionPurchaseOrderStatusRaw({ purchaseOrderId: 39752, status: 1 });
+    const r = await api.bulkTransitionPurchaseOrderStatusesRaw({ purchaseOrderIds: [39752], status: 1 });
     expect(r.dispatched && r.json).toMatchObject({ r: 1 });
 
     // Form fetched once (for the refresh after 419), POST attempted twice.
@@ -2218,8 +2218,8 @@ describe("BuildToolsAPI.transitionPurchaseOrderStatus — CSRF cache (PR #62)", 
     const api = new BuildToolsAPI({ fetch: fetchImpl } as any);
     (api as unknown as { authenticated: boolean }).authenticated = true;
 
-    const result = await api.transitionPurchaseOrderStatusRaw({
-      purchaseOrderId: 39752,
+    const result = await api.bulkTransitionPurchaseOrderStatusesRaw({
+      purchaseOrderIds: [39752],
       status: 1,
     });
 

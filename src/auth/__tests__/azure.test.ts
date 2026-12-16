@@ -23,15 +23,6 @@ describe("loadAzureConfig", () => {
     });
   });
 
-  it("respects MCP_ALLOWED_EMAIL_DOMAIN override", () => {
-    expect(
-      loadAzureConfig({
-        ...baseEnv,
-        MCP_ALLOWED_EMAIL_DOMAIN: "example.com",
-      }).allowedDomain,
-    ).toBe("example.com");
-  });
-
   it("throws when AZURE_AD_TENANT_ID missing", () => {
     const { AZURE_AD_TENANT_ID: _drop, ...rest } = baseEnv;
     expect(() => loadAzureConfig(rest)).toThrow(/TENANT_ID/);
@@ -113,5 +104,54 @@ describe("isAllowedDomain / assertAllowedDomain", () => {
     expect(() => assertAllowedDomain("p@evil.com", "mossbuildinganddesign.com")).toThrow(
       /mossbuildinganddesign\.com/,
     );
+  });
+});
+
+import { assertMossIdentity, type AzureConfig } from "../azure.js";
+
+describe("Moss-only sign-in", () => {
+  const cfg: AzureConfig = {
+    tenantId: "moss-dir",
+    clientId: "c",
+    clientSecret: "s",
+    allowedDomain: "mossbuildinganddesign.com",
+  };
+  const ident = (email: string, tid?: unknown) =>
+    identityFromClaims({ sub: "x", email, ...(tid === undefined ? {} : { tid }) });
+
+  it("admits a Moss account from the Moss directory", () => {
+    expect(() => assertMossIdentity(ident("a@mossbuildinganddesign.com", "moss-dir"), cfg)).not.toThrow();
+  });
+
+  it("refuses a Moss-domain email from any other Microsoft directory", () => {
+    expect(() => assertMossIdentity(ident("a@mossbuildinganddesign.com", "other-dir"), cfg)).toThrow(/directory/i);
+  });
+
+  it("refuses an ID token with no tid claim (no fallback that admits it)", () => {
+    expect(() => assertMossIdentity(ident("a@mossbuildinganddesign.com"), cfg)).toThrow(/directory/i);
+  });
+
+  it.each(["a@gmail.com", "a@mossbuildinganddesign.com.evil.com", "a@evilmossbuildinganddesign.com", "nodomain"])(
+    "refuses email %s even from the Moss directory",
+    (email) => {
+      expect(() => assertMossIdentity(ident(email, "moss-dir"), cfg)).toThrow();
+    },
+  );
+
+  it("loadAzureConfig refuses a MCP_ALLOWED_EMAIL_DOMAIN that is not Moss's", () => {
+    const env = { AZURE_AD_TENANT_ID: "t", AZURE_AD_SSO_CLIENT_ID: "c", AZURE_AD_SSO_CLIENT_SECRET: "s" };
+    expect(() => loadAzureConfig({ ...env, MCP_ALLOWED_EMAIL_DOMAIN: "example.com" })).toThrow(/Moss/);
+    expect(loadAzureConfig({ ...env, MCP_ALLOWED_EMAIL_DOMAIN: "MossBuildingAndDesign.com" }).allowedDomain).toBe(
+      "mossbuildinganddesign.com",
+    );
+  });
+
+  it("both sign-in callbacks go through assertMossIdentity", async () => {
+    const { readFileSync } = await import("node:fs");
+    for (const f of ["../../web/enroll.ts", "../../web/oauth.ts"]) {
+      const src = readFileSync(new URL(f, import.meta.url), "utf8");
+      expect(src, f).toContain("assertMossIdentity(identity, deps.azure)");
+      expect(src, f).not.toContain("assertAllowedDomain(");
+    }
   });
 });

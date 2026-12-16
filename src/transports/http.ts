@@ -35,6 +35,7 @@
  */
 
 import express, { type Request, type Response, type NextFunction } from "express";
+import { resolveCompany } from "../client/company.js";
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { SSEServerTransport } from "@modelcontextprotocol/sdk/server/sse.js";
 import {
@@ -48,7 +49,7 @@ import type { Server as HttpServer } from "node:http";
 import { BuildToolsAPI } from "../client/BuildToolsAPI.js";
 import { ConfirmationStore } from "../confirm/index.js";
 import { getOperationsManagementApi } from "../operations/factory.js";
-import { buildMossDbFromEnv, type MossDb } from "../db/MossDb.js";
+import { getSharedMossDb, type MossDb } from "../db/MossDb.js";
 import { IdempotencyStore } from "../idempotency/index.js";
 import {
   attachmentTools,
@@ -154,10 +155,13 @@ function buildPerSessionServer(opts: {
     { capabilities: { tools: { listChanged: true } } },
   );
 
-  // PR #82: shared MossDb pool (process-scoped). Built once from env at
-  // first session; null when MYSQL_* env vars aren't set, in which case
-  // the opt-in fast-path tools fall back to HTTP per-project fetches.
-  const sharedDb: MossDb | null = buildMossDbFromEnv();
+  // PR #82: shared MossDb pool (process-scoped). getSharedMossDb() builds it
+  // once on the first session and returns the same pool to every later one.
+  // (This line used to call the env factory directly — a NEW pool per
+  // SSE session that was never ended; see getSharedMossDb.) Null when
+  // MYSQL_* env vars aren't set, in which case the opt-in fast-path tools
+  // fall back to HTTP per-project fetches.
+  const sharedDb: MossDb | null = getSharedMossDb();
 
   // Lazy per-session BuildToolsAPI; constructed once credentials are set.
   let apiInstance: BuildToolsAPI | null = null;
@@ -170,13 +174,14 @@ function buildPerSessionServer(opts: {
           "Call the `set_session_credentials` tool first with your BuildTools username + password.",
       );
     }
+    const company = resolveCompany(creds.tenant, opts.defaultTenant);
     // Build and fully wire a LOCAL instance, then memoize. Assigning the
     // singleton first and attaching afterwards would memoize a half-built
     // client if any attachment step threw — and the `if (apiInstance) return`
     // fast path never retries, so every later call would reuse the broken one.
     const built = new BuildToolsAPI({
-      tenant: creds.tenant,
-      baseUrl: `https://${creds.tenant}.buildtools.app`,
+      tenant: company,
+      baseUrl: `https://${company}.buildtools.app`,
       username: creds.username,
       password: creds.password,
     });
@@ -531,6 +536,8 @@ export async function startHttpTransport(
   if (!opts.bearerToken || opts.bearerToken.length === 0) {
     throw new Error("HTTP_BEARER_TOKEN must be set when MCP_TRANSPORT=http");
   }
+  // Single-company (Moss) by design: refuse to boot if config names another.
+  resolveCompany(undefined, opts.defaultTenant ?? process.env.BUILDTOOLS_TENANT);
 
   const sessionStore = new SessionStore();
 
@@ -696,7 +703,7 @@ export async function startHttpTransport(
           );
           if (creds) {
             sessionStore.set(sessionId, {
-              tenant: opts.defaultTenant ?? process.env.BUILDTOOLS_TENANT ?? "moss",
+              tenant: resolveCompany(undefined, opts.defaultTenant ?? process.env.BUILDTOOLS_TENANT),
               username: creds.email,
               password: creds.password,
             });
