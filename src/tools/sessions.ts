@@ -30,6 +30,7 @@
 import { z } from "zod/v3";
 import { zodToJsonSchema } from "zod-to-json-schema";
 
+import { resolveCompany } from "../client/company.js";
 import type { SessionStore } from "../transports/session-store.js";
 import type { ToolDefinition, ToolResult } from "./projects.js";
 
@@ -47,7 +48,7 @@ const SetSessionCredentialsSchema = z.object({
     .min(1)
     .optional()
     .describe(
-      "BuildTools tenant subdomain (e.g. 'moss'). Optional — falls back to the server's BUILDTOOLS_TENANT env var when omitted.",
+      "BuildTools company. This connector is single-company (Moss): only 'moss' is accepted; omit it to use Moss.",
     ),
 });
 
@@ -74,7 +75,7 @@ export function createSessionCredentialsTool(opts: {
       "Set the BuildTools credentials this SSE session will use for all subsequent tool calls. " +
       "Required before any BuildTools-bound tool will run over the HTTP transport. " +
       "Credentials are held in memory until the SSE connection closes. " +
-      "Inputs: `username` (string), `password` (string), and optional `tenant` (string, defaults to the server's BUILDTOOLS_TENANT).",
+      "Inputs: `username` (string), `password` (string), and optional `tenant` (only 'moss' is accepted; this connector is single-company).",
     inputSchema: zodToJsonSchema(SetSessionCredentialsSchema),
     // Available to every authenticated caller — this is what the legacy
     // bearer path uses to attach BuildTools creds, and OAuth users may
@@ -98,11 +99,14 @@ export function createSessionCredentialsTool(opts: {
       }
 
       const { username, password } = parsed.data;
-      const tenant = parsed.data.tenant ?? opts.defaultTenant;
-      if (!tenant || tenant.length === 0) {
+      // One allowed company. A request for any other, or a server configured
+      // for another, is refused and nothing is stored.
+      let tenant: string;
+      try {
+        tenant = resolveCompany(parsed.data.tenant, opts.defaultTenant);
+      } catch (err) {
         return errorMarkdown(
-          "**Error calling `set_session_credentials`**: `tenant` is required " +
-            "(neither the call arg nor the server's BUILDTOOLS_TENANT env var was set).",
+          `**Error calling \`set_session_credentials\`**: ${err instanceof Error ? err.message : String(err)}`,
         );
       }
 

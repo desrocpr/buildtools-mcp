@@ -7,6 +7,16 @@ flow, and where to look when you need to extend the server.
 For installation, see [INSTALL.md](./INSTALL.md). For the per-tool reference,
 see [TOOLS.md](./TOOLS.md).
 
+## Single-company (Moss) by design
+
+This connector serves **one company: Moss**. That is deliberate, not a gap.
+
+- **Why:** Moss is leaving BuildTools for JobTread, so the work to make this a general BuildTools connector was not worth building. Only Cambium is multi-tenant.
+- **What is enforced** (fails closed, see `src/client/company.ts` and `src/auth/azure.ts`):
+  - Sign-in/enrollment and OAuth admit only accounts from Moss's Microsoft directory (the ID token's `tid` must equal `AZURE_AD_TENANT_ID`) with an `@mossbuildinganddesign.com` email. `MCP_ALLOWED_EMAIL_DOMAIN` cannot name any other domain.
+  - The BuildTools company is fixed to `moss`. `set_session_credentials`, enrollment, admin provisioning, the credential preload and the stdio/HTTP config all resolve it through one check; any other value (or `BUILDTOOLS_TENANT` set to another company) is refused, and the HTTP server will not boot.
+- **What multi-company would require:** a per-company read replica chosen by the session (today there is one process-wide `MossDb` pool), a company on each user row and on stored credentials, per-company status and enum maps (the status codes and labels here are Moss's), and removing the single-company checks above.
+
 ## High-level diagram
 
 ```

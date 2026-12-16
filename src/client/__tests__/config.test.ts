@@ -46,12 +46,12 @@ describe("loadConfigFromEnv()", () => {
     expect(cfg.sessionTimeoutMinutes).toBe(30);
   });
 
-  it("derives baseUrl from tenant", () => {
-    process.env.BUILDTOOLS_TENANT = "acme";
+  it("derives baseUrl from the tenant (moss — the only one allowed)", () => {
+    process.env.BUILDTOOLS_TENANT = "moss";
     process.env.BUILDTOOLS_USERNAME = "u";
     process.env.BUILDTOOLS_PASSWORD = "p";
     const cfg = loadConfigFromEnv();
-    expect(cfg.baseUrl).toBe("https://acme.buildtools.app");
+    expect(cfg.baseUrl).toBe("https://moss.buildtools.app");
   });
 
   it("throws with per-user-config substrings when BUILDTOOLS_TENANT is missing", () => {
@@ -104,5 +104,14 @@ describe("loadConfigFromEnv()", () => {
       expect(e.message).toContain("BUILDTOOLS_USERNAME");
       expect(e.message).toContain("BUILDTOOLS_PASSWORD");
     }
+  });
+});
+
+describe("loadConfigFromEnv — Moss only", () => {
+  it("refuses a BUILDTOOLS_TENANT that is not moss", () => {
+    process.env.BUILDTOOLS_TENANT = "acme";
+    process.env.BUILDTOOLS_USERNAME = "u";
+    process.env.BUILDTOOLS_PASSWORD = "p";
+    expect(() => loadConfigFromEnv()).toThrow(/BUILDTOOLS_TENANT/);
   });
 });

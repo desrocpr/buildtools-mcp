@@ -858,7 +858,7 @@ env vars).
 |---|---|---|---|
 | `username` | string | yes | Per-user BuildTools username / email. |
 | `password` | string | yes | Per-user BuildTools password. Never logged. |
-| `tenant` | string | no | BuildTools tenant subdomain (e.g. `"moss"`). Falls back to the server's `BUILDTOOLS_TENANT` env var when omitted. |
+| `tenant` | string | no | Only `"moss"` is accepted (single-company connector); omit to use Moss. Any other value is refused. |
 
 **Sample prompt** (from a hosted MCP client): the client sends the JSON
 payload below before any other tool call.
