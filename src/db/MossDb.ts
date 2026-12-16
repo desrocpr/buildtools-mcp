@@ -1671,15 +1671,18 @@ export class MossDb {
     const where: string[] = [];
     const params: unknown[] = [];
     if (projectId !== undefined && projectId !== null) {
-      where.push("project_id = ?");
+      where.push("wd.project_id = ?");
       params.push(Number(projectId));
     }
     const whereSql = where.length > 0 ? `WHERE ${where.join(" AND ")}` : "";
     const [rows] = await this.pool.query<RowDataPacket[]>(
-      `SELECT id, project_id, is_working_day, type, start_date, end_date, description, notes
-         FROM work_days
+      `SELECT wd.id, wd.project_id, wd.is_working_day, wd.type, wd.start_date, wd.end_date,
+              wd.description, wd.notes,
+              p.name AS project_name
+         FROM work_days wd
+         JOIN projects p ON p.id = wd.project_id
          ${whereSql}
-         ORDER BY start_date DESC
+         ORDER BY wd.start_date DESC
          LIMIT ?`,
       [...params, length],
     );
@@ -1687,6 +1690,7 @@ export class MossDb {
       DT_RowId: `row_${r.id}`,
       id: r.id,
       project_id: r.project_id,
+      project_name: r.project_name,
       is_working_day: r.is_working_day,
       type: r.type,
       start_date: r.start_date ? mmddyyyy(r.start_date) : "",

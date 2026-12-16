@@ -322,6 +322,21 @@ describe("MossDb.getRFIs / getServices — search columns", () => {
   });
 });
 
+describe("MossDb.getWorkDays — project name", () => {
+  it("joins projects and returns project_name (the renderer reads it)", async () => {
+    state.respond = () => [
+      { id: 1, project_id: 9, project_name: "Nine", is_working_day: 1, type: 1, start_date: null, end_date: null },
+    ];
+    const out = await makeDb().getWorkDays<{ data: Array<Record<string, unknown>> }>({ "PR[]": 9 });
+    const c = last();
+    expect(c.sql).toMatch(/JOIN projects p ON p\.id = wd\.project_id/);
+    expect(c.sql).toContain("p.name AS project_name");
+    expect(c.sql).toContain("wd.project_id = ?");
+    expect(filterParams(c)).toEqual([9]);
+    expect(out.data[0]).toMatchObject({ id: 1, project_id: 9, project_name: "Nine" });
+  });
+});
+
 describe("MossDb — grids with no searchable columns refuse a search", () => {
   it.each([
     ["getDailyLogs"],
