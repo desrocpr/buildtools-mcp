@@ -76,19 +76,19 @@ const GRIDS: GridSpec[] = [
   {
     grid: "tasks",
     renderer: "tools/tasks.ts formatTaskRow",
-    reads: ["id", "assigned_to", "due_date", "location", "name", "priority", "project", "status"],
+    reads: ["id", "assigned_to", "due_date", "location", "name", "priority", "project_name", "status"],
     fetch: listRows("getTasks"),
   },
   {
     grid: "rfis",
     renderer: "tools/operations.ts formatRfiRow",
-    reads: ["id", "assigned_to", "location", "number", "priority", "project", "status", "subject"],
+    reads: ["id", "assigned_to", "location", "number", "priority", "project_name", "status", "subject"],
     fetch: listRows("getRFIs"),
   },
   {
     grid: "services",
     renderer: "tools/operations.ts formatServiceRow",
-    reads: ["assigned_to", "created_at", "due_date", "info", "name", "project", "status"],
+    reads: ["assigned_to", "created_at", "due_date", "id", "name", "project_name", "status"],
     fetch: listRows("getServices"),
   },
   {
@@ -115,19 +115,19 @@ const GRIDS: GridSpec[] = [
   {
     grid: "dailyLogs",
     renderer: "tools/work-tracking.ts formatDailyLogRow",
-    reads: ["date", "hours_worked", "notes", "project", "status", "weather"],
+    reads: ["date", "hours_worked", "notes", "project_name", "status", "weather"],
     fetch: listRows("getDailyLogs"),
   },
   {
     grid: "weeklyReports",
     renderer: "tools/work-tracking.ts formatWeeklyReportRow",
-    reads: ["project", "status", "summary", "total_hours", "week_end", "week_start"],
+    reads: ["project_name", "status", "summary", "total_hours", "week_end", "week_start"],
     fetch: listRows("getWeeklyReports"),
   },
   {
     grid: "workDays",
     renderer: "tools/work-tracking.ts formatWorkDayRow",
-    reads: ["date", "hours", "project", "status", "user"],
+    reads: ["date", "hours", "project_name", "status", "user"],
     fetch: listRows("getWorkDays"),
   },
 ];
@@ -141,12 +141,13 @@ const GRIDS: GridSpec[] = [
  * an unrelated reason.
  */
 const KNOWN_MISSING: Record<string, string[]> = {
-  // Renderer reads `project`; MossDb emits `project_name`. Same data, different
-  // name — so the column renders blank rather than wrong.
-  tasks: ["assigned_to", "location", "project"],
-  rfis: ["assigned_to", "location", "project"],
-  // `info` is the HTTP grid's name for the row id; the DB emits `id`.
-  services: ["assigned_to", "info", "project"],
+  // The renderers read `project ?? project_name` and the DB emits
+  // `project_name`, so the project column is NOT a gap (the ratchet reads the
+  // DB's own name above). `info` on services is likewise not required: the
+  // renderer reads `id ?? info ?? DT_RowId`.
+  tasks: ["assigned_to", "location"],
+  rfis: ["assigned_to", "location"],
+  services: ["assigned_to"],
   // No companies_users join, so the company column is always blank.
   users: ["company", "created_at"],
   // Both derive from purchase_orders_items.invoice_related, which is not joined.
@@ -156,16 +157,24 @@ const KNOWN_MISSING: Record<string, string[]> = {
   // this one needs a live HTTP capture first to learn where BuildTools sources
   // them, not just a join.
   certificates: ["company", "expiry_date", "issue_date", "issuer", "name", "type"],
-  dailyLogs: ["hours_worked", "notes", "project", "status", "weather"],
-  weeklyReports: ["project", "summary", "total_hours", "week_end", "week_start"],
+  dailyLogs: ["hours_worked", "notes", "status", "weather"],
+  weeklyReports: ["summary", "total_hours", "week_end", "week_start"],
   // The DB emits start_date/end_date where the renderer reads `date`.
-  workDays: ["date", "hours", "project", "status", "user"],
+  workDays: ["date", "hours", "status", "user"],
 };
 
 describe.skipIf(!HOST)("field parity — MossDb vs what the tools render", () => {
   it.each(GRIDS)("$grid returns every field $renderer reads", async (spec) => {
     const rows = await spec.fetch(db!);
-    if (rows.length === 0) return; // nothing to assert against
+    // ZERO rows must FAIL, not pass: with nothing sampled there is no key to
+    // compare, so the test would be green having asserted nothing — and an
+    // empty grid (or a query that silently stopped matching) is exactly when
+    // parity needs checking.
+    expect(
+      rows.length,
+      `${spec.grid}: the DB returned no rows, so parity cannot be checked. ` +
+        "Fix the sample (or the query), do not skip the grid.",
+    ).toBeGreaterThan(0);
 
     // Union across sampled rows: a key present on any row was selected.
     const present = new Set<string>();
@@ -189,7 +198,10 @@ describe.skipIf(!HOST)("field parity — MossDb vs what the tools render", () =>
     const stale: string[] = [];
     for (const spec of GRIDS) {
       const rows = await spec.fetch(db!);
-      if (rows.length === 0) continue;
+      expect(
+        rows.length,
+        `${spec.grid}: the DB returned no rows, so the known-gap list cannot be verified.`,
+      ).toBeGreaterThan(0);
       const present = new Set<string>();
       for (const row of rows) for (const k of Object.keys(row)) present.add(k);
       for (const f of KNOWN_MISSING[spec.grid] ?? []) {

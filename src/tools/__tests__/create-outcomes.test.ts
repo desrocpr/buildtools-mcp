@@ -34,6 +34,7 @@ interface Upstream {
   createProjectRaw?: () => Promise<RawWriteAttempt>;
   createChangeOrderRaw?: () => Promise<RawWriteAttempt>;
   createInvoiceRaw?: () => Promise<RawWriteAttempt>;
+  createPurchaseOrderRaw?: (po: Record<string, unknown>) => Promise<RawWriteAttempt>;
   createFinancialStatementWithAmountRaw?: () => Promise<RawWriteAttempt>;
 }
 
@@ -663,5 +664,77 @@ describe("task, RFI and service creates", () => {
 
     expect(textOf(retry)).toContain("Idempotency replay");
     expect(calls).toBe(1);
+  });
+});
+
+describe("create_purchase_order — execute path", () => {
+  // The execute path of this tool had no test at all: the prompt, the id
+  // resolution and the transition shape were covered, but nothing ever ran the
+  // confirmed create and looked at what a caller is told.
+  const PO_ARGS = { name: "Plumbing rough-in", project_id: 100, company_id: 977, total: 4500 };
+
+  it("sends the PO to upstream with the resolved ids and reports the new id", async () => {
+    const seen: Array<Record<string, unknown>> = [];
+    const tool = toolFor("create_purchase_order", {
+      createPurchaseOrderRaw: async (po) => {
+        seen.push(po);
+        return dispatched(200, "{}", { result: "success", id: 4242, message: "Saved" });
+      },
+    });
+
+    const result = await execute(tool, PO_ARGS);
+
+    expect(result.isError).toBeUndefined();
+    expect(textOf(result)).toContain("#4242");
+    expect(seen).toHaveLength(1);
+    expect(seen[0]).toMatchObject({
+      name: "Plumbing rough-in",
+      projectId: 100,
+      companyId: 977,
+      total: 4500,
+    });
+  });
+
+  it("does not call upstream until the confirmation id comes back", async () => {
+    let calls = 0;
+    const tool = toolFor("create_purchase_order", {
+      createPurchaseOrderRaw: async () => {
+        calls += 1;
+        return dispatched(200, "{}", { result: "success", id: 1 });
+      },
+    });
+
+    const prompt = await tool.handler(PO_ARGS, {} as unknown as BuildToolsAPI);
+
+    expect(textOf(prompt)).toContain("confirmation_id");
+    expect(calls).toBe(0);
+  });
+
+  it("reports a validation refusal as a plain failure that is NOT a retry warning", async () => {
+    const tool = toolFor("create_purchase_order", {
+      createPurchaseOrderRaw: async () =>
+        dispatched(422, "{}", { e: { company_id: ["Company is required"] } }),
+    });
+
+    const result = await execute(tool, PO_ARGS);
+
+    expect(result.isError).toBe(true);
+    expect(textOf(result)).toContain("Company is required");
+    expect(textOf(result)).not.toContain("do NOT retry");
+  });
+
+  it("treats a 500 as outcome unknown and names the PO to look for", async () => {
+    const upstream = counted(() => dispatched(500, "boom"));
+    const tool = toolFor("create_purchase_order", {
+      createPurchaseOrderRaw: upstream.impl,
+    });
+
+    const result = await execute(tool, PO_ARGS);
+
+    expect(upstream.calls()).toBe(1);
+    expect(result.isError).toBe(true);
+    expect(textOf(result)).toContain("Outcome unknown");
+    expect(textOf(result)).toContain("do NOT retry");
+    expect(textOf(result)).toContain("Plumbing rough-in");
   });
 });
