@@ -27,7 +27,7 @@ import express, { type Request, type Response, type Router } from "express";
 import type { Configuration } from "openid-client";
 
 import {
-  assertAllowedDomain,
+  assertMossIdentity,
   buildAuthorizationUrl,
   exchangeCode,
   type AzureConfig,
@@ -211,7 +211,7 @@ export function mountOAuthRoutes(router: Router, deps: OAuthDeps): void {
         codeVerifier: state.azureCodeVerifier,
         expectedNonce: state.azureNonce,
       });
-      assertAllowedDomain(identity.email, deps.azure.allowedDomain);
+      assertMossIdentity(identity, deps.azure);
       const user = await upsertHumanUser(deps.db, {
         azureSub: identity.sub,
         email: identity.email,

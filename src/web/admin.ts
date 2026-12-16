@@ -20,6 +20,7 @@
 import express, { type NextFunction, type Request, type Response, type Router } from "express";
 
 import { BuildToolsAPI } from "../client/BuildToolsAPI.js";
+import { resolveCompany } from "../client/company.js";
 import { logAuditEvent } from "../auth/audit.js";
 import { upsertServiceCredentials } from "../auth/credentials.js";
 import type { Db } from "../auth/db.js";
@@ -324,7 +325,7 @@ export function mountAdminRoutes(router: Router, deps: AdminDeps): void {
       // surfaced to the user generically — they may include echoed
       // form values that we shouldn't render back into HTML.
       const api = new BuildToolsAPI({
-        tenant: process.env.BUILDTOOLS_TENANT ?? "moss",
+        tenant: resolveCompany(undefined),
         baseUrl: process.env.BUILDTOOLS_BASE_URL,
       });
       try {

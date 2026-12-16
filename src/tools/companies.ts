@@ -154,7 +154,7 @@ const SearchCompaniesInputSchema = z.object({
     .string()
     .min(2)
     .describe(
-      "Free-text query. Matches name, contact, email, address, budget relations — the same fields the BuildTools UI's vendor picker searches.",
+      "Free-text query. Matches the company name, email or address (substring). It does NOT search contact names or budget relations — search for the company itself.",
     ),
   role: z
     .enum(["Vendor", "Subcontractor", "Customer", "All"])
@@ -263,7 +263,7 @@ async function searchCompaniesHandler(
 export const searchCompaniesTool: ToolDefinition<ToolContext> = {
   name: "search_companies",
   description:
-    "[v1 2026-06-23] Search the BuildTools companies/vendors directory by name, contact, email, address, or budget relations. " +
+    "[v2 2026-12-15] Search the BuildTools companies/vendors directory by company name, email or address (substring match; contact names and budget relations are NOT searched). " +
     "Returns the same field projection as the 'Add Vendor to PO' picker. " +
     "Optional `role` filter narrows to Vendor, Subcontractor, or Customer. " +
     "Read-only — no confirmation required.",

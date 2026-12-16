@@ -287,3 +287,21 @@ describe("get_project", () => {
 // search_projects
 // ---------------------------------------------------------------------------
 
+describe("list_projects — descriptions tell the truth", () => {
+  it("says the default is Active only, and how to see the rest", () => {
+    expect(listProjectsTool.description).toMatch(/no `status`.*ACTIVE projects only/);
+    expect(listProjectsTool.description).toMatch(/"All"/);
+  });
+
+  it("does not claim a search over customer or project number", () => {
+    const text = `${listProjectsTool.description} ${JSON.stringify(listProjectsTool.inputSchema)}`;
+    expect(text).toMatch(/name, address and city/);
+    expect(text).not.toMatch(/name, customer, address/);
+  });
+
+  it("really defaults to the Active status codes when no status is given", async () => {
+    const getProjects = vi.fn().mockResolvedValue({ data: [], recordsTotal: 0 });
+    await listProjectsTool.handler({}, { ops: { getProjects } } as unknown as ToolContext);
+    expect(getProjects).toHaveBeenCalledWith(expect.objectContaining({ status: [5, 6, 7, 8] }));
+  });
+});

@@ -18,6 +18,10 @@ import {
   type GridName,
 } from "../adapters/buildtools/query.js";
 import { MockOperationsApi } from "../adapters/mock.js";
+import { BuildToolsOperationsAdapter } from "../adapters/buildtools/adapter.js";
+import type { BuildToolsAPI } from "../../client/BuildToolsAPI.js";
+import type { RawWriteAttempt } from "../../client/types.js";
+import type { OperationsManagementApi } from "../types.js";
 
 /** Every grid reachable through the interface, and its list method. */
 const GRIDS: Array<{ grid: GridName; call: keyof MockOperationsApi }> = [
@@ -60,6 +64,30 @@ describe("status filtering: mock and BuildTools adapter agree on throw-vs-filter
       // where production throws would make a Phase 3 test green and the real
       // call explode.
       expect(mockThrows).toBe(realThrows);
+
+      // The block above asks the TRANSLATOR, not the adapter, so it cannot see
+      // an adapter method wired to the wrong grid or skipping the check. Ask
+      // the real adapter the same question by calling it, over a back end that
+      // answers every read with an empty grid.
+      const backend = new Proxy(
+        {},
+        { get: () => async () => ({ data: [], recordsTotal: 0 }) },
+      );
+      const adapter = new BuildToolsOperationsAdapter({
+        db: backend,
+        ...(backend as object),
+      } as unknown as BuildToolsAPI);
+      let adapterThrows = false;
+      try {
+        await (
+          (adapter as unknown as Record<string, (q: unknown) => Promise<unknown>>)[call as string]
+        ).call(adapter, {
+          status: 1,
+        });
+      } catch {
+        adapterThrows = true;
+      }
+      expect(adapterThrows).toBe(mockThrows);
     },
   );
 
@@ -260,4 +288,95 @@ describe("bulk writes: `ok` means applied, not 'everything succeeded'", () => {
       query: "1,2",
     });
   });
+});
+
+// ---------------------------------------------------------------------------
+// Writes, against BOTH adapters. The block further up scripts the mock and
+// compares it with itself; the real adapter's classification was only reached
+// through the tool tests. Here the same scenario goes to each and the outcome
+// vocabulary is compared.
+// ---------------------------------------------------------------------------
+
+const attempt = (status: number, json?: unknown): RawWriteAttempt =>
+  json === undefined
+    ? { dispatched: true, status, body: "" }
+    : { dispatched: true, status, body: "{}", json };
+
+function realAdapter(raw: Record<string, () => Promise<RawWriteAttempt>>): OperationsManagementApi {
+  return new BuildToolsOperationsAdapter({ db: null, ...raw } as unknown as BuildToolsAPI);
+}
+
+describe("writes: the BuildTools adapter yields the same outcomes as the mock", () => {
+  type Scenario = "ok" | "failed" | "ambiguous";
+
+  const CASES: Array<{
+    name: string;
+    resource: string;
+    call: (api: OperationsManagementApi) => ReturnType<OperationsManagementApi["createProject"]>;
+    rawName: string;
+    responses: Record<Scenario, RawWriteAttempt>;
+  }> = [
+    {
+      name: "createProject",
+      resource: "projects",
+      call: (api) => api.createProject({ name: "Katchmark" }),
+      rawName: "createProjectRaw",
+      responses: {
+        ok: attempt(200, { r: 1, projectId: 77 }),
+        failed: attempt(422, { e: { name: ["Name is required"] } }),
+        ambiguous: attempt(500),
+      },
+    },
+    {
+      name: "createChangeOrder",
+      resource: "changeOrders",
+      call: (api) => api.createChangeOrder({ name: "Extra tile", projectId: 1 }),
+      rawName: "createChangeOrderRaw",
+      responses: {
+        ok: attempt(200, { result: "success", id: 9 }),
+        failed: attempt(422, { e: { name: ["Name is required"] } }),
+        ambiguous: attempt(500),
+      },
+    },
+  ];
+
+  for (const c of CASES) {
+    for (const scenario of ["ok", "failed", "ambiguous"] as Scenario[]) {
+      it(`${c.name}: a ${scenario} write is reported identically`, async () => {
+        const mock = new MockOperationsApi();
+        if (scenario !== "ok") mock.scriptWrites(c.resource as never, [scenario]);
+        const real = realAdapter({
+          [c.rawName]: async () => c.responses[scenario],
+        });
+
+        const m = await c.call(mock);
+        const r = await c.call(real);
+
+        expect(r.status).toBe(m.status);
+        expect(r.status).toBe(scenario);
+        if (scenario === "ok") {
+          // Both must hand back the id of the record they created.
+          expect(m.status === "ok" && m.data.id).toBeDefined();
+          expect(r.status === "ok" && r.data.id).toBeDefined();
+        }
+        if (scenario === "ambiguous") {
+          // Both must carry a probe for the same resource, or the caller has
+          // nothing to reconcile with.
+          expect(r.status === "ambiguous" && r.probe).toMatchObject({
+            kind: "search",
+            resource: c.resource,
+            query: expect.any(String),
+          });
+          expect(m.status === "ambiguous" && m.probe).toMatchObject({
+            kind: "search",
+            resource: c.resource,
+          });
+        }
+        if (scenario === "failed") {
+          expect(r.status === "failed" && typeof r.reason).toBe("string");
+          expect(m.status === "failed" && typeof m.reason).toBe("string");
+        }
+      });
+    }
+  }
 });

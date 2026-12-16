@@ -129,7 +129,7 @@ function formatTaskRow(row: Record<string, unknown>): string {
     "?";
   const status = statusLabel(row.status as string | number | undefined);
   const name = (row.name as string | undefined) ?? "(unnamed task)";
-  const project = orDash(row.project);
+  const project = orDash(row.project ?? row.project_name);
   const assignedTo = orDash(stripHtml(row.assigned_to));
   const dueDate = orDash(row.due_date);
   const priority = priorityLabel(row.priority as string | number | undefined);

@@ -97,6 +97,26 @@ describe("cash_flow_forecast — end-to-end (single project)", () => {
   });
   afterEach(() => { vi.useRealTimers(); });
 
+  it.each(["Sent", "To Pay"])("counts a '%s' statement as sent-and-unpaid receivable", async (label) => {
+    // "To Pay" is the DB path's label for sent-unpaid; matching only "sent"
+    // reported $0 outstanding for every project in production.
+    const api = fakeApi({
+      getProject: vi.fn().mockResolvedValue({ id: 1, name: "Alpha House", status_id: 6, budget_revised: "$ 100,000.00" }) as any,
+      getBudget: vi.fn().mockResolvedValue({ columns: [], items: [] }) as any,
+      getSchedule: vi.fn().mockResolvedValue({ tasks: [], links: [] }) as any,
+      getFinancialStatements: vi.fn().mockResolvedValue({
+        statusCount: {},
+        statements: [
+          { id: "1", name: "Draw 1", status: label, amount: 40000, paid: 15000, balance: 25000, date: "2026-06-01" },
+        ],
+      }) as any,
+    });
+    const text = textOf(
+      await cashFlowForecastTool.handler({ project_ids: [1], granularity: "monthly", horizon_periods: 6 }, api),
+    );
+    expect(text).toContain("$25,000** outstanding");
+  });
+
   it("buckets Draft FS by matched schedule task end-date", async () => {
     const getProject = vi.fn().mockResolvedValue({
       id: 185907, name: "Katchmark 1 Addition", status_id: 6,

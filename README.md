@@ -4,6 +4,16 @@ MCP server for BuildTools (third-party construction PM SaaS at `moss.buildtools.
 
 **Status:** Phase 1-9 complete and live in production at `https://buildtools-mcp.mossbuildinganddesign.com`. Multi-user OAuth (Microsoft Entra + RBAC) is **live** (`MCP_OAUTH_ENABLED=true` since 2026-07-10); read paths use a MySQL read-replica fast path (`MossDb` adapter) — portfolio rollups that took ~4 minutes via HTTP now return in 7-13 seconds; writes continue to use authenticated HTTP. CI runs build + tests + a coverage gate on every PR. See [STATE.md](./STATE.md) for the current deployment state and [docs/AUTH.md](./docs/AUTH.md) for the auth model.
 
+## Single-company (Moss) by design
+
+This connector serves **one company: Moss**. That is deliberate, not a gap.
+
+- **Why:** Moss is leaving BuildTools for JobTread, so the work to make this a general BuildTools connector was not worth building. Only Cambium is multi-tenant.
+- **What is enforced** (fails closed, see `src/client/company.ts` and `src/auth/azure.ts`):
+  - Sign-in/enrollment and OAuth admit only accounts from Moss's Microsoft directory (the ID token's `tid` must equal `AZURE_AD_TENANT_ID`) with an `@mossbuildinganddesign.com` email. `MCP_ALLOWED_EMAIL_DOMAIN` cannot name any other domain.
+  - The BuildTools company is fixed to `moss`. `set_session_credentials`, enrollment, admin provisioning, the credential preload and the stdio/HTTP config all resolve it through one check; any other value (or `BUILDTOOLS_TENANT` set to another company) is refused, and the HTTP server will not boot.
+- **What multi-company would require:** a per-company read replica chosen by the session (today there is one process-wide `MossDb` pool), a company on each user row and on stored credentials, per-company status and enum maps (the status codes and labels here are Moss's), and removing the single-company checks above.
+
 ## What this is
 
 This repo is a **TypeScript MCP server** that wraps a typed BuildTools client (rewritten from `desrocpr/buildtools`'s `api-client.js`) and exposes its operations as MCP tools, with a two-step confirmation handshake guarding every mutation.

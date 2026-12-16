@@ -3821,49 +3821,18 @@ export class BuildToolsAPI {
   }
 
   /**
-   * Transitions a PO's status via the dedicated workflow endpoint.
+   * Transition one or more purchase orders via the dedicated workflow
+   * endpoint (a single PO is a batch of one — the former single-id wrapper had
+   * no caller left and was removed).
    *
-   * Discovered 2026-06-27: BuildTools' edit form has a hidden
-   * `data-url-status="/purchase-orders/status/update"` attribute that
-   * status-only changes route to. The PO form's `#cancelPO` button and
-   * the status `<select>`'s `.status-access` class both feed into this
-   * endpoint via the bundled app.js. CRITICAL property: this endpoint
-   * accepts transitions that `/purchase-orders/save` REFUSES — most
-   * notably Confirmed (3) → Draft (1), which the save endpoint returns
-   * 403 for and which I'd previously documented as impossible.
+   * `/purchase-orders/status/update` (discovered 2026-06-27 from the edit
+   * form's `data-url-status`) accepts transitions that `/purchase-orders/save`
+   * REFUSES, notably Confirmed (3) to Draft (1). Payload: `_token`, `ids[]`,
+   * `status`. Success is `{r:1, msg:[], s:1, f:0, l:[...]}`; failure is JSON
+   * with `r:0` and `msg:[<reason>]`. Promoting to Confirmed (3) still needs a
+   * signature field that is not surfaced yet.
    *
-   * Payload shape (verified live):
-   *   _token: <csrf>
-   *   ids[]: <po-id>           (the endpoint is multi-id capable; we
-   *                             use it single-id for now)
-   *   status: <numeric code>
-   *
-   * Success response: `{r:1, msg:[], s:1, f:0, l:["Purchase Order", ...]}`.
-   * Failure response is also JSON with `r:0` and `msg:[<reason>]`.
-   *
-   * Some transitions still validate — most notably promote to Confirmed
-   * (3) requires a non-empty signature field, which we don't surface
-   * yet. That'll come as a follow-up if a real use case appears.
-   */
-  async transitionPurchaseOrderStatusRaw(opts: {
-    purchaseOrderId: string | number;
-    status: number;
-  }): Promise<RawWriteAttempt> {
-    const poId = Number(opts.purchaseOrderId);
-    if (!Number.isFinite(poId)) {
-      return { dispatched: false, reason: "purchase_order_id is not a number" };
-    }
-    // One id is a batch of one. The single/bulk distinction is the caller's,
-    // not the endpoint's — `/purchase-orders/status/update` takes `ids[]`
-    // either way, and the counts come back the same.
-    return this.bulkTransitionPurchaseOrderStatusesRaw({
-      purchaseOrderIds: [poId],
-      status: opts.status,
-    });
-  }
-
-  /**
-   * Bulk variant of `transitionPurchaseOrderStatus` (PR #69). The
+   * Original description (PR #69): The
    * underlying `/purchase-orders/status/update` endpoint accepts
    * `ids[]` natively — this method exposes that capability for ops
    * workflows like "send all my draft POs on project X" or "cancel

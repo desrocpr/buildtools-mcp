@@ -575,9 +575,15 @@ export const getFinancialStatementTool: ToolDefinition<ToolContext> = {
 const ListFinancialStatementsInputSchema = z.object({
   project_id: z.number().describe("BuildTools project ID."),
   status: z
-    .enum(["Draft", "Pending", "Partial", "Sent", "Paid", "All"])
+    // These are the labels BuildTools itself renders and the DB path emits
+    // (MossDb FS_STATUS_LABELS, verified against the live grid). The old enum
+    // offered Pending / Partial / Sent, none of which any statement carries, so
+    // "Sent" filtered to nothing and said "No statements matching".
+    .enum(["Draft", "To Pay", "Partly Paid", "Paid", "Unknown", "All"])
     .optional()
-    .describe("Filter by statement status. Default: All."),
+    .describe(
+      'Filter by the status label shown in BuildTools: "Draft", "To Pay" (sent, unpaid), "Partly Paid", "Paid", or "Unknown". Default: All.',
+    ),
 });
 
 async function listFinancialStatementsHandler(
@@ -643,7 +649,7 @@ async function listFinancialStatementsHandler(
 export const listFinancialStatementsTool: ToolDefinition<ToolContext> = {
   name: "list_financial_statements",
   description:
-    "List individual financial statements (draw requests / client bills) for a project. Shows ID, status, name, amount, paid, balance, and date. Optionally filter by status (Draft/Pending/Partial/Sent/Paid).",
+    "List individual financial statements (draw requests / client bills) for a project. Shows ID, status, name, amount, paid, balance, and date. Optionally filter by status (Draft / To Pay / Partly Paid / Paid / Unknown).",
   inputSchema: zodToJsonSchema(ListFinancialStatementsInputSchema),
   permission: "read",
   handler: listFinancialStatementsHandler,

@@ -214,7 +214,7 @@ function formatDailyLogRow(row: Record<string, unknown>): string {
   const id = rowId(row);
   const status = orDash(row.status);
   const date = orDash(row.date);
-  const project = orDash(row.project);
+  const project = orDash(row.project ?? row.project_name);
   const hours = orDash(row.hours_worked);
   const weather = orDash(row.weather);
   const notes = truncate(row.notes);
@@ -266,7 +266,7 @@ function formatWeeklyReportRow(row: Record<string, unknown>): string {
   const status = orDash(row.status);
   const weekStart = orDash(row.week_start);
   const weekEnd = orDash(row.week_end);
-  const project = orDash(row.project);
+  const project = orDash(row.project ?? row.project_name);
   const hours = orDash(row.total_hours);
   const summary = truncate(row.summary);
   const summaryTrailer = summary ? ` — ${summary}` : "";
@@ -319,7 +319,7 @@ function formatWorkDayRow(row: Record<string, unknown>): string {
   const status = orDash(row.status);
   const date = orDash(row.date);
   const user = orDash(row.user);
-  const project = orDash(row.project);
+  const project = orDash(row.project ?? row.project_name);
   const hours = orDash(row.hours);
   return `- #${id} [${status}] ${date} — ${user} — ${project} — ${hours}h`;
 }

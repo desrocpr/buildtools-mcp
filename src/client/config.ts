@@ -16,6 +16,8 @@
  * deferred to MOS-214 (Phase 3.1) when the first read tool needs a client.
  */
 
+import { resolveCompany } from "./company.js";
+
 /** Default client-side session expiry (defensive — BuildTools cookies carry no TTL). */
 const DEFAULT_SESSION_TIMEOUT_MINUTES = 30;
 
@@ -73,11 +75,14 @@ export function loadConfigFromEnv(): BuildToolsConfig {
     );
   }
 
+  // Single-company (Moss) by design: any other tenant fails closed here.
+  const company = resolveCompany(tenant, tenant);
+
   return {
-    tenant,
+    tenant: company,
     username,
     password,
-    baseUrl: `https://${tenant}.buildtools.app`,
+    baseUrl: `https://${company}.buildtools.app`,
     sessionTimeoutMinutes: DEFAULT_SESSION_TIMEOUT_MINUTES,
   };
 }

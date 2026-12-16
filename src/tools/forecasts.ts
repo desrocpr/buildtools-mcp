@@ -427,7 +427,8 @@ async function buildProjectForecast(
   // 5. Sent-unpaid → near-term AR (bucket: nothing — surfaced separately)
   for (const s of statements) {
     const status = stripHtml(s.status ?? "").toLowerCase();
-    if (status === "sent") {
+    // "to pay" is the DB path's label for sent-and-unpaid.
+    if (status === "sent" || status === "to pay") {
       const amount = typeof s.amount === "number" ? s.amount : 0;
       const paid = typeof s.paid === "number" ? s.paid : 0;
       forecast.sentUnpaid += Math.max(amount - paid, 0);

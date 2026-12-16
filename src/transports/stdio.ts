@@ -22,7 +22,7 @@ import { BuildToolsAPI } from "../client/BuildToolsAPI.js";
 import { loadConfigFromEnv } from "../client/config.js";
 import { ConfirmationStore } from "../confirm/index.js";
 import { getOperationsManagementApi } from "../operations/factory.js";
-import { buildMossDbFromEnv } from "../db/MossDb.js";
+import { getSharedMossDb } from "../db/MossDb.js";
 import { IdempotencyStore } from "../idempotency/index.js";
 import {
   attachmentTools,
@@ -73,7 +73,7 @@ export async function startStdioTransport(
   // Lazy singleton client
   // -------------------------------------------------------------------------
   // PR #82: shared DB fast-path pool, opt-in via MYSQL_* env vars.
-  const sharedDb = buildMossDbFromEnv();
+  const sharedDb = getSharedMossDb();
 
   let apiSingleton: BuildToolsAPI | null = null;
   function getApi(): BuildToolsAPI {
