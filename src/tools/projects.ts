@@ -252,7 +252,7 @@ const ListProjectsInputSchema = z.object({
     .min(2)
     .optional()
     .describe(
-      "Free-text substring search across project name, customer, address, and project number. " +
+      "Free-text substring search across project name, address and city (customer name and project number are NOT searched). " +
         "Combine with `status` to filter (e.g. status=Active + query=\"Smith\" finds active projects matching Smith). " +
         "Min 2 chars to avoid matching too broadly.",
     ),
@@ -322,7 +322,8 @@ export const listProjectsTool: ToolDefinition<ToolContext> = {
   description:
     "List or search BuildTools projects. " +
     "Returns up to 50 projects by default. " +
-    "Pass `query` for free-text substring search across name, customer, address, project number. " +
+    "With no `status` it returns ACTIVE projects only (Nexus/Omega/Invicta/Alpha); pass status \"All\", or a specific status such as Completed or On Hold, to see others. " +
+    "Pass `query` for free-text substring search across project name, address and city. " +
     "Combine `status` + `query` to filter by team AND match text (e.g. status=Active + query=Smith).",
   inputSchema: zodToJsonSchema(ListProjectsInputSchema),
   permission: "read",
