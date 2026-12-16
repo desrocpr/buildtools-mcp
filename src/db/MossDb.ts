@@ -29,6 +29,8 @@
 import mysql from "mysql2/promise";
 import type { Pool, RowDataPacket } from "mysql2/promise";
 
+import { UnsupportedQueryError } from "../operations/errors.js";
+
 export interface MossDbConfig {
   host: string;
   port?: number;
@@ -159,7 +161,7 @@ export function rejectUnsupportedSearch(
   method: string,
 ): void {
   if (String(opts["search[value]"] ?? "").trim() !== "") {
-    throw new Error(
+    throw new UnsupportedQueryError(
       `MossDb.${method} cannot honour search[value] — no searchable columns are ` +
         "mapped for this grid. Returning unfiltered rows would silently present " +
         "them as matches; add the columns to this method instead.",
@@ -210,7 +212,7 @@ export function statusClause(
   const codes = parts.map(Number).filter((n) => Number.isFinite(n));
 
   if (codes.length !== parts.length) {
-    throw new Error(
+    throw new UnsupportedQueryError(
       `MossDb: status filter "${text}" is not a valid code or pipe-joined code list. ` +
         "Dropping it would silently return unfiltered rows and present them as " +
         "filtered — the bug this filter exists to prevent.",
@@ -795,13 +797,29 @@ export class MossDb {
     // Numeric codes are still accepted so any direct caller keeps working.
     const typeFilter =
       opts["columns[3][search][value]"] ?? opts["columns[1][search][value]"];
-    if (typeFilter !== undefined) {
-      const raw = String(typeFilter);
-      const code = COMPANY_TYPE_CODES[raw.toLowerCase()] ?? Number(raw);
-      if (Number.isFinite(code)) {
-        where.push("c.type = ?");
-        params.push(code);
-      }
+    if (typeFilter !== undefined && String(typeFilter).trim() !== "") {
+      // The regex form joins several names with "|" (see applyColumnFilter in
+      // the adapter). An unknown name FAILS LOUD: dropping the filter would
+      // return every company under a header that claims a role filter.
+      const raw = String(typeFilter).trim();
+      const codes = raw.split("|").map((part) => {
+        const name = part.trim();
+        const code = COMPANY_TYPE_CODES[name.toLowerCase()] ?? Number(name);
+        if (name === "" || !Number.isFinite(code)) {
+          throw new UnsupportedQueryError(
+            `MossDb.getCompanies: unknown company type "${name}" in "${raw}" ` +
+              "(expected Customer, Subcontractor or Vendor). Ignoring it would " +
+              "silently return companies of every type.",
+          );
+        }
+        return code;
+      });
+      where.push(
+        codes.length === 1
+          ? "c.type = ?"
+          : `c.type IN (${codes.map(() => "?").join(", ")})`,
+      );
+      params.push(...codes);
     }
 
     // Status lives in column 0 on this grid. `query.ts` records that index as
