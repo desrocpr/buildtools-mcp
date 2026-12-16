@@ -18,6 +18,7 @@ import { z } from "zod/v3";
 import { zodToJsonSchema } from "zod-to-json-schema";
 
 
+import { UnsupportedQueryError } from "../operations/errors.js";
 import type { BudgetView } from "../operations/types.js";
 import type { ToolContext, ToolDefinition, ToolResult } from "./projects.js";
 
@@ -338,7 +339,64 @@ function parseDollarAmount(s: unknown): number {
   return Number.isFinite(n) ? n : 0;
 }
 
-async function fetchRfis(ctx: ToolContext, projectName: string): Promise<{ count: number; lines: string[] } | null> {
+// ---------------------------------------------------------------------------
+// Numeric enum -> label. The DB path returns the raw tinyint for status and
+// priority (the HTTP grid renders labels), and every section below decides
+// "open", "approved" or "confirmed" by substring-matching the LABEL, so a raw
+// 1 / 3 / 2 matched nothing: RFIs and tasks always counted 0, change orders
+// never counted as approved, and rejected / confirmed POs counted as open.
+// Codes mirror tools/tasks.ts, tools/operations.ts and db/MossDb.ts.
+// ---------------------------------------------------------------------------
+const WORK_STATUS_LABEL: Record<number, string> = { 1: "Open", 2: "In Progress", 3: "Complete" };
+const WORK_PRIORITY_LABEL: Record<number, string> = { 1: "Normal", 2: "High", 3: "Urgent" };
+const PO_STATUS_LABEL: Record<number, string> = { 1: "Draft", 2: "Sent", 3: "Confirmed", 4: "Rejected" };
+const CO_STATUS_TEXT: Record<number, string> = { 1: "Draft", 2: "Pending", 3: "Approved", 4: "Rejected" };
+
+function labelled(value: unknown, map: Record<number, string>): unknown {
+  if (typeof value === "number" || (typeof value === "string" && /^\d+$/.test(value.trim()))) {
+    const n = Number(value);
+    return map[n] ?? String(value);
+  }
+  return value;
+}
+
+function withLabels<R extends { status?: unknown; priority?: unknown }>(
+  r: R,
+  statusMap: Record<number, string>,
+  priorityMap?: Record<number, string>,
+): R {
+  return {
+    ...r,
+    status: labelled(r.status, statusMap),
+    ...(priorityMap ? { priority: labelled(r.priority, priorityMap) } : {}),
+  };
+}
+
+/**
+ * Does a list row belong to this project?
+ *
+ * The section reads are scoped by project id (the `projectId` facet), so on
+ * either back end the rows should already be this project's. This is the
+ * belt-and-braces check, and it must read the fields the rows ACTUALLY carry:
+ * the DB path emits `project_id` and `project_name` and never `project`, so a
+ * check that read only `project` was a no-op there and let another project's
+ * rows into the brief. An id, when the row has one, is decisive; a name is
+ * compared only when there is no id; a row with neither is kept (the scoped
+ * query already vouched for it).
+ */
+function rowInProject(
+  r: { project?: unknown; project_name?: unknown; project_id?: unknown },
+  projectId: number,
+  targetProjectKey: string,
+): boolean {
+  if (r.project_id !== undefined && r.project_id !== null && r.project_id !== "") {
+    return Number(r.project_id) === projectId;
+  }
+  const rowProject = stripHtml(r.project ?? r.project_name ?? "").toLowerCase();
+  return !rowProject || rowProject === targetProjectKey;
+}
+
+async function fetchRfis(ctx: ToolContext, projectId: number, projectName: string): Promise<{ count: number; lines: string[] } | null> {
   try {
     // BT lists are tenant-wide; the search query gets us NEAR the right
     // rows but substring search means a project named "Smith" matches
@@ -346,16 +404,15 @@ async function fetchRfis(ctx: ToolContext, projectName: string): Promise<{ count
     // (PR #66 review HIGH 3). We filter post-fetch by exact project
     // name match.
     const result = await ctx.ops.getRFIs<{ data: (RfiRow & { project?: string })[] }>({
-      search: projectName,
+      projectId,
       limit: 50,
     });
-    const rows = result?.data ?? [];
+    const rows = (result?.data ?? []).map((r) => withLabels(r, WORK_STATUS_LABEL, WORK_PRIORITY_LABEL));
     const targetProjectKey = projectName.toLowerCase();
     const open = rows.filter((r) => {
       // Cross-project contamination filter — drop rows whose own
       // project field doesn't match exactly.
-      const rowProject = stripHtml(r.project ?? "").toLowerCase();
-      if (rowProject && rowProject !== targetProjectKey) return false;
+      if (!rowInProject(r, projectId, targetProjectKey)) return false;
       const status = stripHtml(r.status ?? "").toLowerCase();
       // PR #66 review MEDIUM: dropped speculative startsWith("1")
       // arms — RFI status column returns text labels, not numeric
@@ -380,6 +437,9 @@ async function fetchRfis(ctx: ToolContext, projectName: string): Promise<{ count
     });
     return { count: open.length, lines };
   } catch (err) {
+    // A refused query is a caller bug, not an outage: degrading it to "unavailable"
+    // is how every project's change orders silently vanished. Fail the brief loudly.
+    if (err instanceof UnsupportedQueryError) throw err;
     // PR #66 review HIGH 5: log silently-degraded sections so a
     // persistent backend outage doesn't read as "permanently 0"
     // without any alerting signal.
@@ -390,17 +450,16 @@ async function fetchRfis(ctx: ToolContext, projectName: string): Promise<{ count
   }
 }
 
-async function fetchTasks(ctx: ToolContext, projectName: string): Promise<{ count: number; lines: string[] } | null> {
+async function fetchTasks(ctx: ToolContext, projectId: number, projectName: string): Promise<{ count: number; lines: string[] } | null> {
   try {
     const result = await ctx.ops.getTasks<{ data: (TaskRow & { project?: string })[] }>({
-      search: projectName,
+      projectId,
       limit: 50,
     });
-    const rows = result?.data ?? [];
+    const rows = (result?.data ?? []).map((r) => withLabels(r, WORK_STATUS_LABEL, WORK_PRIORITY_LABEL));
     const targetProjectKey = projectName.toLowerCase();
     const open = rows.filter((r) => {
-      const rowProject = stripHtml(r.project ?? "").toLowerCase();
-      if (rowProject && rowProject !== targetProjectKey) return false;
+      if (!rowInProject(r, projectId, targetProjectKey)) return false;
       const status = stripHtml(r.status ?? "").toLowerCase();
       return status.includes("open") || status.includes("in progress");
     });
@@ -426,6 +485,9 @@ async function fetchTasks(ctx: ToolContext, projectName: string): Promise<{ coun
     });
     return { count: open.length, lines };
   } catch (err) {
+    // A refused query is a caller bug, not an outage: degrading it to "unavailable"
+    // is how every project's change orders silently vanished. Fail the brief loudly.
+    if (err instanceof UnsupportedQueryError) throw err;
     // PR #66 review HIGH 5: log silently-degraded sections so a
     // persistent backend outage doesn't read as "permanently 0"
     // without any alerting signal.
@@ -436,21 +498,20 @@ async function fetchTasks(ctx: ToolContext, projectName: string): Promise<{ coun
   }
 }
 
-async function fetchPOs(ctx: ToolContext, projectName: string): Promise<{ count: number; totalApprox: number; lines: string[] } | null> {
+async function fetchPOs(ctx: ToolContext, projectId: number, projectName: string): Promise<{ count: number; totalApprox: number; lines: string[] } | null> {
   try {
     const result = await ctx.ops.getPurchaseOrders<{ data: (PoRow & { project?: string })[] }>({
-      search: projectName,
+      projectId,
       limit: 30,
     });
-    const rows = result?.data ?? [];
+    const rows = (result?.data ?? []).map((r) => withLabels(r, PO_STATUS_LABEL));
     const targetProjectKey = projectName.toLowerCase();
     // PR #66 review HIGH 1: "Open" = Draft + Sent. Original filter
     // missed Confirmed (which contains neither "rejected" nor
     // "complete") — Confirmed POs are LOCKED, not open. Add the
     // explicit exclusion.
     const open = rows.filter((r) => {
-      const rowProject = stripHtml(r.project ?? "").toLowerCase();
-      if (rowProject && rowProject !== targetProjectKey) return false;
+      if (!rowInProject(r, projectId, targetProjectKey)) return false;
       const status = stripHtml(r.status ?? "").toLowerCase();
       return !status.includes("rejected") && !status.includes("complete") && !status.includes("confirmed");
     });
@@ -469,6 +530,9 @@ async function fetchPOs(ctx: ToolContext, projectName: string): Promise<{ count:
     });
     return { count: open.length, totalApprox, lines };
   } catch (err) {
+    // A refused query is a caller bug, not an outage: degrading it to "unavailable"
+    // is how every project's change orders silently vanished. Fail the brief loudly.
+    if (err instanceof UnsupportedQueryError) throw err;
     process.stderr.write(
       `[project_status_brief] PO section fetch failed: ${err instanceof Error ? err.message : String(err)}\n`,
     );
@@ -476,17 +540,16 @@ async function fetchPOs(ctx: ToolContext, projectName: string): Promise<{ count:
   }
 }
 
-async function fetchCOs(ctx: ToolContext, projectName: string): Promise<ProjectDigest["cos"] | null> {
+async function fetchCOs(ctx: ToolContext, projectId: number, projectName: string): Promise<ProjectDigest["cos"] | null> {
   try {
     const result = await ctx.ops.getChangeOrders<{ data: (CoRow & { project?: string })[] }>({
-      search: projectName,
+      projectId,
       limit: 30,
     });
-    const rows = result?.data ?? [];
+    const rows = (result?.data ?? []).map((r) => withLabels(r, CO_STATUS_TEXT));
     const targetProjectKey = projectName.toLowerCase();
     const projectRows = rows.filter((r) => {
-      const rowProject = stripHtml(r.project ?? "").toLowerCase();
-      return !rowProject || rowProject === targetProjectKey;
+      return rowInProject(r, projectId, targetProjectKey);
     });
     // PR #72: bucket by status, not just "approved". Shows real CO
     // landscape (Pending, Approved, Rejected, etc.) with $ impact per
@@ -512,6 +575,9 @@ async function fetchCOs(ctx: ToolContext, projectName: string): Promise<ProjectD
     });
     return { count: approved.length, totalApprox, lines, byStatus };
   } catch (err) {
+    // A refused query is a caller bug, not an outage: degrading it to "unavailable"
+    // is how every project's change orders silently vanished. Fail the brief loudly.
+    if (err instanceof UnsupportedQueryError) throw err;
     process.stderr.write(
       `[project_status_brief] CO section fetch failed: ${err instanceof Error ? err.message : String(err)}\n`,
     );
@@ -578,7 +644,9 @@ async function fetchBilling(
       }));
     const billed = fullHistory.filter((s) => {
       const st = s.status.toLowerCase();
-      return st.includes("sent") || st.includes("paid");
+      // "to pay" is how BuildTools (and so the DB path) labels a statement that
+      // has been sent and not yet paid; matching only "sent"/"paid" dropped it.
+      return st.includes("sent") || st.includes("paid") || st.includes("to pay");
     });
     const drafts = fullHistory.filter((s) => s.status.toLowerCase().includes("draft"));
     const totalBilledExclDraft = round(billed.reduce((a, s) => a + s.amount, 0));
@@ -990,10 +1058,10 @@ async function buildProjectDigest(
     include.has("unbilled_cos") ? fetchUnbilledCos(ctx, projectId, digest.contractValue ?? 0) : Promise.resolve(undefined),
     include.has("selections_vs_allowances") ? fetchSelectionsVsAllowances(ctx, projectId, prefetchedBudget) : Promise.resolve(undefined),
     include.has("budget_vs_pos") ? fetchBudgetVsPos(ctx, projectId, prefetchedBudget) : Promise.resolve(undefined),
-    include.has("rfis") && projectLookupOk ? fetchRfis(ctx, digest.name) : Promise.resolve(undefined),
-    include.has("tasks") && projectLookupOk ? fetchTasks(ctx, digest.name) : Promise.resolve(undefined),
-    include.has("purchase_orders") && projectLookupOk ? fetchPOs(ctx, digest.name) : Promise.resolve(undefined),
-    include.has("change_orders") && projectLookupOk ? fetchCOs(ctx, digest.name) : Promise.resolve(undefined),
+    include.has("rfis") && projectLookupOk ? fetchRfis(ctx, projectId, digest.name) : Promise.resolve(undefined),
+    include.has("tasks") && projectLookupOk ? fetchTasks(ctx, projectId, digest.name) : Promise.resolve(undefined),
+    include.has("purchase_orders") && projectLookupOk ? fetchPOs(ctx, projectId, digest.name) : Promise.resolve(undefined),
+    include.has("change_orders") && projectLookupOk ? fetchCOs(ctx, projectId, digest.name) : Promise.resolve(undefined),
     include.has("draws") ? fetchDraws(ctx, projectId) : Promise.resolve(undefined),
   ]);
   if (schedule === null) digest.errors.push("Schedule unavailable");
@@ -1337,12 +1405,21 @@ export const projectStatusBriefTool: ToolDefinition<ToolContext> = {
     // unchanged → peak ~25 in-flight).
     const PROJECT_CONCURRENCY = 5;
     const digests: ProjectDigest[] = [];
-    for (let i = 0; i < targetIds.length; i += PROJECT_CONCURRENCY) {
-      const batch = targetIds.slice(i, i + PROJECT_CONCURRENCY);
-      const batchResults = await Promise.all(
-        batch.map((id) => buildProjectDigest(ctx, id, include)),
-      );
-      digests.push(...batchResults);
+    try {
+      for (let i = 0; i < targetIds.length; i += PROJECT_CONCURRENCY) {
+        const batch = targetIds.slice(i, i + PROJECT_CONCURRENCY);
+        const batchResults = await Promise.all(
+          batch.map((id) => buildProjectDigest(ctx, id, include)),
+        );
+        digests.push(...batchResults);
+      }
+    } catch (err) {
+      if (err instanceof UnsupportedQueryError) {
+        return errorMarkdown(
+          `**project_status_brief cannot run**: a section sent a query its data source refuses. ${err.message}`,
+        );
+      }
+      throw err;
     }
 
     // === Compose ===

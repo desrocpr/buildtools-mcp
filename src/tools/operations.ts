@@ -169,7 +169,7 @@ function formatRfiRow(row: Record<string, unknown>): string {
   const priority = rfiPriorityLabel(row.priority);
   const number = orDash(row.number);
   const subject = orDash(row.subject);
-  const project = orDash(row.project);
+  const project = orDash(row.project ?? row.project_name);
   const assignedTo = stripHtml(row.assigned_to);
   const location = orDash(row.location);
   return (
@@ -236,16 +236,19 @@ export type ListServicesInput = z.infer<typeof ListServicesInputSchema>;
 
 /** Render a single service list-row as a Markdown line. */
 function formatServiceRow(row: Record<string, unknown>): string {
-  // The services datatable uses `info` as the numeric service id (same pattern
-  // as change-orders), not `id`. Fall back to DT_RowId only if `info` is
-  // absent.
+  // Rows reach here through the operations adapter, which guarantees `id`
+  // (the DB path emits a real `id`; the HTTP grid's `DT_RowId` is folded into
+  // it). `info` is the HTTP services grid's own id column and is kept as a
+  // fallback. Reading ONLY `info`/`DT_RowId` rendered `#?` for every service
+  // on the DB path, which is the one production uses.
   const id =
+    (row.id as string | number | undefined) ??
     (row.info as string | number | undefined) ??
     (row.DT_RowId as string | undefined) ??
     "?";
   const status = rfiStatusLabel(row.status);
   const name = orDash(row.name);
-  const project = orDash(row.project);
+  const project = orDash(row.project ?? row.project_name);
   const assignedTo = stripHtml(row.assigned_to);
   const dueDate = orDash(row.due_date);
   const createdAt = orDash(row.created_at);

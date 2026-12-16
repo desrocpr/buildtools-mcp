@@ -391,9 +391,9 @@ summary.
 | Name | Type | Required | Notes |
 |---|---|---|---|
 | `project_id` | number | yes | BuildTools project ID. |
-| `status` | `"Draft"` \| `"Pending"` \| `"Partial"` \| `"Sent"` \| `"Paid"` \| `"All"` | no | Filter by statement status. Default `All`. |
+| `status` | `"Draft"` \| `"To Pay"` \| `"Partly Paid"` \| `"Paid"` \| `"Unknown"` \| `"All"` | no | Filter by the status label BuildTools shows (`To Pay` = sent, unpaid). Default `All`. |
 
-**Sample prompt**: "Use list_financial_statements for project 100002, status Sent."
+**Sample prompt**: "Use list_financial_statements for project 100002, status To Pay."
 
 **Sample output**:
 
